@@ -1,13 +1,18 @@
 import { json } from "@remix-run/node";
-import type { LoaderFunctionArgs } from "@remix-run/node";
+import type { LoaderFunctionArgs, ActionFunctionArgs } from "@remix-run/node";
 
-// Proxy de SOLO LECTURA hacia los endpoints /db del backend (FastAPI).
-// El front llama /api/db?resource=... y aquí se reenvía con el API key.
+// Proxy hacia los endpoints /db del backend (FastAPI). El front llama
+// /api/db?resource=... y aquí se reenvía con el API key. Las lecturas van
+// por el loader (GET); la ÚNICA escritura permitida es guardar la config
+// del cierre (action POST -> PUT /db/cierre/config).
 //
 //   resource=resumen
 //   resource=pedidos&q=&limit=&offset=
 //   resource=pedido&n=1842
 //   resource=notificaciones&tipo=&pedido=&limit=&offset=
+//   resource=cierre&mes=2026-10
+//   resource=cierre-config
+//   (POST) { resource: "cierre-config", payload: {...} }
 
 const API_BASE = process.env.THEVAULT_API_URL!;
 const API_KEY = process.env.THEVAULT_API_KEY!;
@@ -36,6 +41,10 @@ function backendPath(url: URL): string | null {
     }
     case "notificaciones":
       return `/db/notificaciones${qs(["tipo", "pedido", "limit", "offset"])}`;
+    case "cierre":
+      return `/db/cierre${qs(["mes"])}`;
+    case "cierre-config":
+      return "/db/cierre/config";
     default:
       return null;
   }
@@ -64,6 +73,41 @@ export async function loader({ request }: LoaderFunctionArgs) {
       );
     }
 
+    return json(await response.json());
+  } catch (e) {
+    return json(
+      { error: `No se pudo contactar el backend: ${(e as Error).message}` },
+      { status: 502 },
+    );
+  }
+}
+
+// Única escritura permitida: guardar la config del cierre (parámetros,
+// tarifas de envío y comisiones por consignatario). No toca datos de pedidos.
+export async function action({ request }: ActionFunctionArgs) {
+  if (request.method !== "POST") {
+    return json({ error: "Método no permitido" }, { status: 405 });
+  }
+  try {
+    const body = await request.json().catch(() => null);
+    if (!body || body.resource !== "cierre-config") {
+      return json({ error: "Recurso no permitido" }, { status: 400 });
+    }
+    const response = await fetch(`${API_BASE}/db/cierre/config`, {
+      method: "PUT",
+      headers: {
+        "x-api-key": API_KEY,
+        "Content-Type": "application/json",
+        "ngrok-skip-browser-warning": "true",
+      },
+      body: JSON.stringify(body.payload ?? {}),
+    });
+    if (!response.ok) {
+      return json(
+        { error: `Error guardando la config (HTTP ${response.status})` },
+        { status: response.status },
+      );
+    }
     return json(await response.json());
   } catch (e) {
     return json(

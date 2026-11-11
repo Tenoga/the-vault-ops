@@ -20,6 +20,8 @@ export default function App() {
       <s-app-nav>
         <s-link href="/app">Inicio</s-link>
         <s-link href="/app/pedidos">Pedidos</s-link>
+        <s-link href="/app/consultas">Consultas</s-link>
+        <s-link href="/app/cierre">Cierre</s-link>
         <s-link href="/app/cache">Cache</s-link>
         <s-link href="/app/bots">Bots</s-link>
       </s-app-nav>
