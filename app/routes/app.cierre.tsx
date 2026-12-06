@@ -217,6 +217,121 @@ function ConfigEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () =
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// CUADRE DE CUENTAS Y GASTOS DEL MES (cols AD/AE del Excel)
+// ═══════════════════════════════════════════════════════════════════════════════
+interface Mov { id?: number; concepto: string; valor: number | string; key: number }
+const CUENTAS_UI = [
+  { k: "mercadopago", titulo: "MercadoPago", saldoLabel: "Saldo final de la cuenta", ingreso: true },
+  { k: "nequi", titulo: "Nequi / QR", saldoLabel: "Saldo final de la cuenta", ingreso: true },
+  { k: "socios", titulo: "Gastos fijos a socios", saldoLabel: "Total a devolver", ingreso: false },
+];
+
+function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
+  const [rows, setRows] = useState<Record<string, Mov[]>>({ mercadopago: [], nequi: [], socios: [] });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      setLoading(true); setError(null); setMsg(null);
+      try {
+        const res = await fetch(`/api/db?resource=cierre-movimientos&mes=${mes}`);
+        const d = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(d?.error ?? `Error ${res.status}`);
+        const m = d.movimientos ?? {};
+        let k = 1;
+        const mk = (arr: any[]) => (arr ?? []).map((x: any) => ({ id: x.id, concepto: x.concepto ?? "", valor: x.valor ?? 0, key: k++ }));
+        if (vivo) setRows({ mercadopago: mk(m.mercadopago), nequi: mk(m.nequi), socios: mk(m.socios) });
+      } catch (e: any) { if (vivo) setError(e.message); }
+      finally { if (vivo) setLoading(false); }
+    })();
+    return () => { vivo = false; };
+  }, [mes]);
+
+  const add = (c: string) => setRows((r) => ({ ...r, [c]: [...r[c], { concepto: "", valor: "", key: Date.now() + Math.random() }] }));
+  const upd = (c: string, key: number, campo: "concepto" | "valor", v: string) =>
+    setRows((r) => ({ ...r, [c]: r[c].map((x) => (x.key === key ? { ...x, [campo]: v } : x)) }));
+  const del = (c: string, key: number) => setRows((r) => ({ ...r, [c]: r[c].filter((x) => x.key !== key) }));
+  const saldo = (c: string) => rows[c].reduce((a, x) => a + (Number(x.valor) || 0), 0);
+
+  const guardar = async () => {
+    setSaving(true); setError(null); setMsg(null);
+    try {
+      const movimientos: any[] = [];
+      (["mercadopago", "nequi", "socios"] as const).forEach((c) =>
+        rows[c].forEach((x, i) => movimientos.push({ cuenta: c, concepto: x.concepto, valor: Number(x.valor) || 0, orden: i })));
+      const res = await fetch("/api/db", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resource: "cierre-movimientos", mes, payload: { movimientos } }) });
+      const d = await res.json().catch(() => null);
+      if (!res.ok || d?.status === "error") throw new Error(d?.error ?? d?.message ?? `Error ${res.status}`);
+      setMsg("Guardado ✓");
+    } catch (e: any) { setError(e.message); }
+    finally { setSaving(false); }
+  };
+
+  const refIngreso: Record<string, number> = {
+    mercadopago: Math.round((data.totales.pago_mercadopago || 0) - (data.totales.comision_mercadopago || 0)),
+    nequi: Math.round(data.totales.pago_nequi || 0),
+  };
+
+  return (
+    <div style={{ background: C.panel, border: `1px solid ${C.lineSoft}`, borderRadius: 12, padding: 16, display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <h3 style={{ ...label, margin: 0 }}>Cuadre de cuentas y gastos — {mesLabel(mes)}</h3>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {msg && <span style={{ color: C.green, fontSize: 13 }}>{msg}</span>}
+          {error && <span style={{ color: C.red, fontSize: 13 }}>{error}</span>}
+          <button onClick={guardar} disabled={saving} style={{ ...btn, opacity: saving ? 0.6 : 1 }}>{saving ? "Guardando…" : "Guardar cuadre"}</button>
+        </div>
+      </div>
+      <p style={{ color: C.sub, fontSize: 12, margin: 0 }}>
+        Poné el saldo del mes anterior, lo que entró y cada gasto (<b style={{ color: C.red }}>gastos en negativo</b>). El saldo final debe cuadrar con lo que hay en la cuenta real.
+      </p>
+
+      {loading ? <p style={{ color: C.sub }}>Cargando…</p> : (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 16 }}>
+          {CUENTAS_UI.map((meta) => (
+            <div key={meta.k} style={{ border: `1px solid ${C.lineSoft}`, borderRadius: 10, padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                <h4 style={{ fontFamily: "'Philosopher', serif", color: C.gold, margin: 0, fontSize: 15 }}>{meta.titulo}</h4>
+                {meta.ingreso && <span style={{ color: C.sub, fontSize: 11 }}>neto cierre: {money(refIngreso[meta.k])}</span>}
+              </div>
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <tbody>
+                  {rows[meta.k].map((x) => (
+                    <tr key={x.key}>
+                      <td style={{ padding: "2px 4px 2px 0" }}>
+                        <input value={x.concepto} onChange={(e) => upd(meta.k, x.key, "concepto", e.target.value)} placeholder="concepto"
+                          style={{ ...inp, width: "100%", padding: "6px 8px" }} />
+                      </td>
+                      <td style={{ padding: "2px 2px", width: 108 }}>
+                        <input type="number" value={x.valor} onChange={(e) => upd(meta.k, x.key, "valor", e.target.value)} placeholder="0"
+                          style={{ ...inp, width: 98, padding: "6px 8px", textAlign: "right", color: Number(x.valor) < 0 ? C.red : C.text }} />
+                      </td>
+                      <td style={{ width: 26 }}>
+                        <button onClick={() => del(meta.k, x.key)} title="Eliminar" aria-label="Eliminar"
+                          style={{ background: "transparent", border: "none", color: C.sub, cursor: "pointer", fontSize: 16, lineHeight: 1 }}>×</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <button onClick={() => add(meta.k)} style={{ ...btnGhost, alignSelf: "flex-start", padding: "5px 12px", fontSize: 12 }}>+ agregar concepto</button>
+              <div style={{ display: "flex", justifyContent: "space-between", borderTop: `1px solid ${C.line}`, paddingTop: 8 }}>
+                <span style={{ ...label, margin: 0 }}>{meta.saldoLabel}</span>
+                <span style={{ color: saldo(meta.k) < 0 ? C.red : C.green, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{cop0.format(Math.round(saldo(meta.k)))}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // PÁGINA
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function CierrePage() {
@@ -361,6 +476,8 @@ export default function CierrePage() {
                 {(data.anulados ?? 0) > 0 && <>{data.anulados} pedido(s) anulado(s)/rechazado(s) excluido(s) del cierre.</>}
               </p>
             )}
+
+            <GastosMes mes={mes} data={data} />
           </>
         )}
       </div>

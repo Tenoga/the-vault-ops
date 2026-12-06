@@ -45,6 +45,8 @@ function backendPath(url: URL): string | null {
       return `/db/cierre${qs(["mes"])}`;
     case "cierre-config":
       return "/db/cierre/config";
+    case "cierre-movimientos":
+      return `/db/cierre/movimientos${qs(["mes"])}`;
     default:
       return null;
   }
@@ -82,18 +84,25 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
 }
 
-// Única escritura permitida: guardar la config del cierre (parámetros,
-// tarifas de envío y comisiones por consignatario). No toca datos de pedidos.
+// Escrituras permitidas (solo del cierre, no tocan datos de pedidos):
+//   { resource: "cierre-config", payload }            -> PUT /db/cierre/config
+//   { resource: "cierre-movimientos", mes, payload }  -> PUT /db/cierre/movimientos?mes=
 export async function action({ request }: ActionFunctionArgs) {
   if (request.method !== "POST") {
     return json({ error: "Método no permitido" }, { status: 405 });
   }
   try {
     const body = await request.json().catch(() => null);
-    if (!body || body.resource !== "cierre-config") {
+    let backendUrl: string | null = null;
+    if (body?.resource === "cierre-config") {
+      backendUrl = `${API_BASE}/db/cierre/config`;
+    } else if (body?.resource === "cierre-movimientos" && body?.mes) {
+      backendUrl = `${API_BASE}/db/cierre/movimientos?mes=${encodeURIComponent(body.mes)}`;
+    }
+    if (!backendUrl) {
       return json({ error: "Recurso no permitido" }, { status: 400 });
     }
-    const response = await fetch(`${API_BASE}/db/cierre/config`, {
+    const response = await fetch(backendUrl, {
       method: "PUT",
       headers: {
         "x-api-key": API_KEY,
@@ -104,7 +113,7 @@ export async function action({ request }: ActionFunctionArgs) {
     });
     if (!response.ok) {
       return json(
-        { error: `Error guardando la config (HTTP ${response.status})` },
+        { error: `Error guardando (HTTP ${response.status})` },
         { status: response.status },
       );
     }
