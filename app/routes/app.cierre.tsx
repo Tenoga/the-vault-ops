@@ -13,6 +13,7 @@ interface ConsCol { nombre: string; tipo: string; comision_pct: number; comision
 interface Liq { valor: number; comision: number; pago: number }
 interface Fila {
   pedido: string; fecha: string | null; total_cliente: number; total_recibido: number;
+  descuento?: number;
   metodo_pago: string | null; es_mercadopago: boolean; comision_mercadopago: number;
   envio_cobrado: number; costo_envio: number; excedente_envio: number;
   por_consignatario: Record<string, Liq>; ingreso_tienda: number;
@@ -20,7 +21,7 @@ interface Fila {
 interface Totales {
   total_cliente: number; envio_cobrado: number; costo_envio: number; excedente_envio: number;
   comision_mercadopago: number; total_recibido: number; ingreso_tienda: number;
-  pago_mercadopago: number; pago_nequi: number; pago_otros: number;
+  pago_mercadopago: number; pago_nequi: number; pago_otros: number; descuentos?: number;
   por_consignatario: Record<string, Liq>;
 }
 interface Cierre {
@@ -502,6 +503,7 @@ export default function CierrePage() {
             <div style={{ display: "flex", gap: 28, flexWrap: "wrap", padding: "14px 18px", background: C.panel, border: `1px solid ${C.lineSoft}`, borderRadius: 12 }}>
               {kpi(money(data.totales.ingreso_tienda), "Ingreso tienda", C.green)}
               {kpi(money(data.totales.total_cliente), "Venta bruta")}
+              {(data.totales.descuentos ?? 0) > 0 && kpi(money(data.totales.descuentos), "Descuentos", C.red)}
               {kpi(money(data.totales.pago_nequi), "Pagado Nequi/QR", C.sub)}
               {kpi(money(data.totales.pago_mercadopago), "Pagado MercadoPago", C.sub)}
               {kpi(money(data.totales.comision_mercadopago), "Comisión MercadoPago", C.red)}
@@ -546,7 +548,7 @@ export default function CierrePage() {
                 <thead>
                   <tr>
                     <th style={thL}>Pedido</th><th style={thL}>Fecha</th><th style={th}>Total</th>
-                    <th style={th}>Com. MP</th><th style={th}>Envío cob.</th><th style={th}>Costo env.</th><th style={th}>Excedente</th>
+                    <th style={th}>Desc.</th><th style={th}>Com. MP</th><th style={th}>Envío cob.</th><th style={th}>Costo env.</th><th style={th}>Excedente</th>
                     {cols.map((c) => <th key={c.nombre} style={{ ...th, color: tipoColor(c.tipo) }}>{c.nombre}</th>)}
                     <th style={{ ...th, color: C.green }}>Ingreso tienda</th>
                   </tr>
@@ -557,6 +559,7 @@ export default function CierrePage() {
                       <td style={{ ...tdL, fontWeight: 700, color: C.gold }}>{f.pedido}</td>
                       <td style={{ ...tdL, color: C.sub }}>{fechaCorta(f.fecha)}</td>
                       <td style={td}>{money(f.total_cliente)}</td>
+                      <td style={{ ...td, color: C.red }}>{f.descuento ? money(f.descuento) : "—"}</td>
                       <td style={{ ...td, color: f.es_mercadopago ? C.red : C.sub }}>{f.es_mercadopago ? money(f.comision_mercadopago) : "—"}</td>
                       <td style={td}>{money(f.envio_cobrado)}</td>
                       <td style={td}>{money(f.costo_envio)}</td>
@@ -569,6 +572,7 @@ export default function CierrePage() {
                   <tr style={{ background: C.panel2 }}>
                     <td style={{ ...tdL, fontWeight: 700, color: C.text }} colSpan={2}>TOTALES ({data.n_pedidos})</td>
                     <td style={{ ...td, fontWeight: 700 }}>{money(data.totales.total_cliente)}</td>
+                    <td style={{ ...td, fontWeight: 700, color: C.red }}>{money(data.totales.descuentos)}</td>
                     <td style={{ ...td, fontWeight: 700, color: C.red }}>{money(data.totales.comision_mercadopago)}</td>
                     <td style={{ ...td, fontWeight: 700 }}>{money(data.totales.envio_cobrado)}</td>
                     <td style={{ ...td, fontWeight: 700 }}>{money(data.totales.costo_envio)}</td>
