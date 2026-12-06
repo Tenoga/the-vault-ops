@@ -20,12 +20,14 @@ interface Fila {
 interface Totales {
   total_cliente: number; envio_cobrado: number; costo_envio: number; excedente_envio: number;
   comision_mercadopago: number; total_recibido: number; ingreso_tienda: number;
+  pago_mercadopago: number; pago_nequi: number; pago_otros: number;
   por_consignatario: Record<string, Liq>;
 }
 interface Cierre {
   status: string; message?: string; mes: string; n_pedidos: number; sin_alistar: number;
+  anulados?: number;
   consignatarios: ConsCol[]; filas: Fila[]; totales: Totales;
-  config: { comision_mercadopago_pct: number; metodos_sin_tarifa: string[] };
+  config: { comision_mercadopago_pct: number; comision_mercadopago_base?: number; metodos_sin_tarifa: string[] };
 }
 interface Config {
   parametros: Record<string, { valor: string; descripcion: string }>;
@@ -97,8 +99,9 @@ function ConfigEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () =
     })();
   }, []);
 
-  const setMP = (v: string) =>
-    setCfg((c) => c && ({ ...c, parametros: { ...c.parametros, comision_mercadopago_pct: { ...c.parametros.comision_mercadopago_pct, valor: v } } }));
+  const setParam = (clave: string, v: string) =>
+    setCfg((c) => c && ({ ...c, parametros: { ...c.parametros, [clave]: { ...(c.parametros[clave] ?? { descripcion: "" }), valor: v } } }));
+  const setMP = (v: string) => setParam("comision_mercadopago_pct", v);
   const setTarifa = (metodo: string, v: string) =>
     setCfg((c) => c && ({ ...c, envio_tarifas: c.envio_tarifas.map((t) => t.metodo === metodo ? { ...t, costo_transportadora: v === "" ? null : Number(v) } : t) }));
   const setCons = (id: number, campo: string, v: any) =>
@@ -109,7 +112,10 @@ function ConfigEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () =
     setSaving(true); setError(null);
     try {
       const payload = {
-        parametros: { comision_mercadopago_pct: cfg.parametros.comision_mercadopago_pct?.valor ?? "0.068" },
+        parametros: {
+          comision_mercadopago_pct: cfg.parametros.comision_mercadopago_pct?.valor ?? "0.09",
+          comision_mercadopago_base: cfg.parametros.comision_mercadopago_base?.valor ?? "0",
+        },
         envio_tarifas: cfg.envio_tarifas.map((t) => ({ metodo: t.metodo, costo_transportadora: t.costo_transportadora })),
         consignatarios: cfg.consignatarios.map((x) => ({ id: x.id, tipo: x.tipo, comision_pct: x.comision_pct, comision_a_tienda: x.comision_a_tienda, activo: x.activo })),
       };
@@ -132,10 +138,21 @@ function ConfigEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () =
         <>
           <div>
             <h3 style={{ ...label, margin: "0 0 8px" }}>Comisión Mercado Pago</h3>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <input style={inp} type="number" step="0.001" value={cfg.parametros.comision_mercadopago_pct?.valor ?? ""} onChange={(e) => setMP(e.target.value)} />
-              <span style={{ color: C.sub, fontSize: 13 }}>fracción (0.068 = 6.8%). Se descuenta solo a pedidos pagados por Mercado Pago.</span>
+            <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "6px 10px", alignItems: "center", maxWidth: 560 }}>
+              <span style={{ color: C.text, fontSize: 13 }}>Porcentaje</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <input style={{ ...inp, width: 90 }} type="number" step="0.001" value={cfg.parametros.comision_mercadopago_pct?.valor ?? ""} onChange={(e) => setMP(e.target.value)} />
+                <span style={{ color: C.sub, fontSize: 12 }}>fracción (0.09 = 9%)</span>
+              </div>
+              <span style={{ color: C.text, fontSize: 13 }}>Base fija por transacción</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <input style={{ ...inp, width: 110 }} type="number" step="100" value={cfg.parametros.comision_mercadopago_base?.valor ?? "0"} onChange={(e) => setParam("comision_mercadopago_base", e.target.value)} />
+                <span style={{ color: C.sub, fontSize: 12 }}>COP por pedido pagado con MP</span>
+              </div>
             </div>
+            <p style={{ color: C.sub, fontSize: 12, margin: "8px 0 0" }}>
+              Comisión por pedido MP = total × porcentaje + base. Solo aplica a pedidos pagados por Mercado Pago. (Tasa efectiva real de nov: ~9%.)
+            </p>
           </div>
 
           <div>
@@ -260,6 +277,8 @@ export default function CierrePage() {
             <div style={{ display: "flex", gap: 28, flexWrap: "wrap", padding: "14px 18px", background: C.panel, border: `1px solid ${C.lineSoft}`, borderRadius: 12 }}>
               {kpi(money(data.totales.ingreso_tienda), "Ingreso tienda", C.green)}
               {kpi(money(data.totales.total_cliente), "Venta bruta")}
+              {kpi(money(data.totales.pago_nequi), "Pagado Nequi/QR", C.sub)}
+              {kpi(money(data.totales.pago_mercadopago), "Pagado MercadoPago", C.sub)}
               {kpi(money(data.totales.comision_mercadopago), "Comisión MercadoPago", C.red)}
               {kpi(money(data.totales.excedente_envio), "Excedente envío")}
               {kpi(String(data.n_pedidos), "Pedidos")}
@@ -336,9 +355,10 @@ export default function CierrePage() {
               </table>
             </div>
 
-            {data.sin_alistar > 0 && (
+            {(data.sin_alistar > 0 || (data.anulados ?? 0) > 0) && (
               <p style={{ color: C.sub, fontSize: 12 }}>
-                {data.sin_alistar} pedido(s) de este mes aún sin alistar (no entran al cierre todavía).
+                {data.sin_alistar > 0 && <>{data.sin_alistar} pedido(s) de este mes aún sin alistar (no entran al cierre todavía). </>}
+                {(data.anulados ?? 0) > 0 && <>{data.anulados} pedido(s) anulado(s)/rechazado(s) excluido(s) del cierre.</>}
               </p>
             )}
           </>
