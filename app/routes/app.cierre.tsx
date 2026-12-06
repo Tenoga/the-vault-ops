@@ -24,10 +24,12 @@ interface Totales {
   pago_mercadopago: number; pago_nequi: number; pago_otros: number; descuentos?: number;
   por_consignatario: Record<string, Liq>;
 }
+interface PagoPersona { nombre: string; pago_cartas: number; dividendo: number; gastos_fijos: number; total: number }
 interface Cierre {
   status: string; message?: string; mes: string; n_pedidos: number; sin_alistar: number;
   anulados?: number;
   consignatarios: ConsCol[]; filas: Fila[]; totales: Totales;
+  pagos_por_persona?: PagoPersona[];
   config: { comision_mercadopago_pct: number; comision_mercadopago_base?: number; metodos_sin_tarifa: string[] };
 }
 interface Config {
@@ -220,15 +222,16 @@ function ConfigEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () =
 // ═══════════════════════════════════════════════════════════════════════════════
 // CUADRE DE CUENTAS Y GASTOS DEL MES (cols AD/AE del Excel)
 // ═══════════════════════════════════════════════════════════════════════════════
-interface Mov { id?: number; concepto: string; valor: number | string; key: number }
+interface Mov { id?: number; concepto: string; valor: number | string; destinatario?: string; key: number }
 const CUENTAS_UI = [
   { k: "mercadopago", titulo: "MercadoPago", saldoLabel: "Saldo final de la cuenta", ingreso: true },
   { k: "nequi", titulo: "Nequi / QR", saldoLabel: "Saldo final de la cuenta", ingreso: true },
   { k: "socios", titulo: "Gastos fijos a socios", saldoLabel: "Total a devolver", ingreso: false },
 ];
 
-function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
+function GastosMes({ mes, data, onSaved }: { mes: string; data: Cierre; onSaved?: () => void }) {
   const [rows, setRows] = useState<Record<string, Mov[]>>({ mercadopago: [], nequi: [], socios: [] });
+  const personas = (data.consignatarios ?? []).map((c) => c.nombre);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -244,7 +247,7 @@ function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
         if (!res.ok) throw new Error(d?.error ?? `Error ${res.status}`);
         const m = d.movimientos ?? {};
         let k = 1;
-        const mk = (arr: any[]) => (arr ?? []).map((x: any) => ({ id: x.id, concepto: x.concepto ?? "", valor: x.valor ?? 0, key: k++ }));
+        const mk = (arr: any[]) => (arr ?? []).map((x: any) => ({ id: x.id, concepto: x.concepto ?? "", valor: x.valor ?? 0, destinatario: x.destinatario ?? "", key: k++ }));
         if (vivo) setRows({ mercadopago: mk(m.mercadopago), nequi: mk(m.nequi), socios: mk(m.socios) });
       } catch (e: any) { if (vivo) setError(e.message); }
       finally { if (vivo) setLoading(false); }
@@ -253,7 +256,7 @@ function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
   }, [mes]);
 
   const add = (c: string) => setRows((r) => ({ ...r, [c]: [...r[c], { concepto: "", valor: "", key: Date.now() + Math.random() }] }));
-  const upd = (c: string, key: number, campo: "concepto" | "valor", v: string) =>
+  const upd = (c: string, key: number, campo: "concepto" | "valor" | "destinatario", v: string) =>
     setRows((r) => ({ ...r, [c]: r[c].map((x) => (x.key === key ? { ...x, [campo]: v } : x)) }));
   const del = (c: string, key: number) => setRows((r) => ({ ...r, [c]: r[c].filter((x) => x.key !== key) }));
   const saldo = (c: string) => rows[c].reduce((a, x) => a + (Number(x.valor) || 0), 0);
@@ -263,11 +266,11 @@ function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
     try {
       const movimientos: any[] = [];
       (["mercadopago", "nequi", "socios"] as const).forEach((c) =>
-        rows[c].forEach((x, i) => movimientos.push({ cuenta: c, concepto: x.concepto, valor: Number(x.valor) || 0, orden: i })));
+        rows[c].forEach((x, i) => movimientos.push({ cuenta: c, concepto: x.concepto, valor: Number(x.valor) || 0, destinatario: c === "socios" ? (x.destinatario || null) : null, orden: i })));
       const res = await fetch("/api/db", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resource: "cierre-movimientos", mes, payload: { movimientos, cuentas: ["mercadopago", "nequi", "socios"] } }) });
       const d = await res.json().catch(() => null);
       if (!res.ok || d?.status === "error") throw new Error(d?.error ?? d?.message ?? `Error ${res.status}`);
-      setMsg("Guardado ✓");
+      setMsg("Guardado ✓"); onSaved?.();
     } catch (e: any) { setError(e.message); }
     finally { setSaving(false); }
   };
@@ -288,8 +291,9 @@ function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
         </div>
       </div>
       <p style={{ color: C.sub, fontSize: 12, margin: 0 }}>
-        Poné el saldo del mes anterior, lo que entró y cada gasto (<b style={{ color: C.red }}>gastos en negativo</b>). El saldo final debe cuadrar con lo que hay en la cuenta real.
+        Poné el saldo del mes anterior, lo que entró y cada gasto (<b style={{ color: C.red }}>gastos en negativo</b>). El saldo final debe cuadrar con lo que hay en la cuenta real. En <b>gastos fijos a socios</b>, indicá a quién se le devuelve.
       </p>
+      <datalist id="personas-cierre">{personas.map((n) => <option key={n} value={n} />)}</datalist>
 
       {loading ? <p style={{ color: C.sub }}>Cargando…</p> : (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 16 }}>
@@ -307,6 +311,12 @@ function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
                         <input value={x.concepto} onChange={(e) => upd(meta.k, x.key, "concepto", e.target.value)} placeholder="concepto"
                           style={{ ...inp, width: "100%", padding: "6px 8px" }} />
                       </td>
+                      {meta.k === "socios" && (
+                        <td style={{ padding: "2px 2px", width: 116 }}>
+                          <input list="personas-cierre" value={x.destinatario ?? ""} onChange={(e) => upd(meta.k, x.key, "destinatario", e.target.value)} placeholder="¿a quién?"
+                            style={{ ...inp, width: 106, padding: "6px 8px" }} />
+                        </td>
+                      )}
                       <td style={{ padding: "2px 2px", width: 108 }}>
                         <input type="number" value={x.valor} onChange={(e) => upd(meta.k, x.key, "valor", e.target.value)} placeholder="0"
                           style={{ ...inp, width: 98, padding: "6px 8px", textAlign: "right", color: Number(x.valor) < 0 ? C.red : C.text }} />
@@ -335,7 +345,7 @@ function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 // DIVIDENDOS / RETIRO DE SOCIOS (20% del NETO, 10% c/u, editable y guardado)
 // ═══════════════════════════════════════════════════════════════════════════════
-function DividendosSocios({ mes, data }: { mes: string; data: Cierre }) {
+function DividendosSocios({ mes, data, onSaved }: { mes: string; data: Cierre; onSaved?: () => void }) {
   const [socios, setSocios] = useState<Mov[]>([]);
   const [gastosMes, setGastosMes] = useState(0); // suma de valores negativos del cuadre (≤0)
   const [pct, setPct] = useState(20);
@@ -387,7 +397,7 @@ function DividendosSocios({ mes, data }: { mes: string; data: Cierre }) {
       const res = await fetch("/api/db", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resource: "cierre-movimientos", mes, payload: { movimientos, cuentas: ["dividendos"] } }) });
       const d = await res.json().catch(() => null);
       if (!res.ok || d?.status === "error") throw new Error(d?.error ?? d?.message ?? `Error ${res.status}`);
-      setMsg("Guardado ✓");
+      setMsg("Guardado ✓"); onSaved?.();
     } catch (e: any) { setError(e.message); }
     finally { setSaving(false); }
   };
@@ -591,8 +601,41 @@ export default function CierrePage() {
               </p>
             )}
 
-            <GastosMes mes={mes} data={data} />
-            <DividendosSocios mes={mes} data={data} />
+            <GastosMes mes={mes} data={data} onSaved={() => cargar(mes)} />
+            <DividendosSocios mes={mes} data={data} onSaved={() => cargar(mes)} />
+
+            {(data.pagos_por_persona?.length ?? 0) > 0 && (
+              <Card title="Total a pagar a cada proveedor / socio">
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", maxWidth: 680, borderCollapse: "collapse" }}>
+                    <thead><tr>
+                      <th style={thL}>Persona</th><th style={th}>Pago cartas</th><th style={th}>Dividendo</th><th style={th}>Gastos fijos</th><th style={{ ...th, color: C.gold }}>TOTAL</th>
+                    </tr></thead>
+                    <tbody>
+                      {data.pagos_por_persona!.map((p) => (
+                        <tr key={p.nombre}>
+                          <td style={{ ...tdL, color: C.text, fontWeight: 700 }}>{p.nombre}</td>
+                          <td style={td}>{money(p.pago_cartas)}</td>
+                          <td style={td}>{money(p.dividendo)}</td>
+                          <td style={td}>{money(p.gastos_fijos)}</td>
+                          <td style={{ ...td, color: C.gold, fontWeight: 700 }}>{money(p.total)}</td>
+                        </tr>
+                      ))}
+                      <tr style={{ background: C.panel2 }}>
+                        <td style={{ ...tdL, fontWeight: 700 }}>TOTAL</td>
+                        <td style={{ ...td, fontWeight: 700 }}>{money(data.pagos_por_persona!.reduce((a, p) => a + p.pago_cartas, 0))}</td>
+                        <td style={{ ...td, fontWeight: 700 }}>{money(data.pagos_por_persona!.reduce((a, p) => a + p.dividendo, 0))}</td>
+                        <td style={{ ...td, fontWeight: 700 }}>{money(data.pagos_por_persona!.reduce((a, p) => a + p.gastos_fijos, 0))}</td>
+                        <td style={{ ...td, fontWeight: 700, color: C.gold }}>{money(data.pagos_por_persona!.reduce((a, p) => a + p.total, 0))}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p style={{ color: C.sub, fontSize: 12, margin: "8px 0 0" }}>
+                  Lo que se le debe a cada uno: pago de sus cartas (consignación) + dividendo + reembolso de gastos fijos. Se actualiza al guardar el cuadre y los dividendos.
+                </p>
+              </Card>
+            )}
           </>
         )}
       </div>
