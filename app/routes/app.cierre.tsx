@@ -263,7 +263,7 @@ function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
       const movimientos: any[] = [];
       (["mercadopago", "nequi", "socios"] as const).forEach((c) =>
         rows[c].forEach((x, i) => movimientos.push({ cuenta: c, concepto: x.concepto, valor: Number(x.valor) || 0, orden: i })));
-      const res = await fetch("/api/db", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resource: "cierre-movimientos", mes, payload: { movimientos } }) });
+      const res = await fetch("/api/db", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resource: "cierre-movimientos", mes, payload: { movimientos, cuentas: ["mercadopago", "nequi", "socios"] } }) });
       const d = await res.json().catch(() => null);
       if (!res.ok || d?.status === "error") throw new Error(d?.error ?? d?.message ?? `Error ${res.status}`);
       setMsg("Guardado ✓");
@@ -326,6 +326,116 @@ function GastosMes({ mes, data }: { mes: string; data: Cierre }) {
             </div>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// DIVIDENDOS / RETIRO DE SOCIOS (20% del NETO, 10% c/u, editable y guardado)
+// ═══════════════════════════════════════════════════════════════════════════════
+function DividendosSocios({ mes, data }: { mes: string; data: Cierre }) {
+  const [socios, setSocios] = useState<Mov[]>([]);
+  const [gastosMes, setGastosMes] = useState(0); // suma de valores negativos del cuadre (≤0)
+  const [pct, setPct] = useState(20);
+  const [baseManual, setBaseManual] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      setLoading(true); setError(null); setMsg(null); setBaseManual(null);
+      try {
+        const res = await fetch(`/api/db?resource=cierre-movimientos&mes=${mes}`);
+        const d = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(d?.error ?? `Error ${res.status}`);
+        const m = d.movimientos ?? {};
+        let g = 0;
+        for (const c of ["mercadopago", "nequi", "socios"])
+          for (const x of (m[c] ?? [])) { const v = Number(x.valor) || 0; if (v < 0) g += v; }
+        let k = 1;
+        const div = (m.dividendos ?? []).map((x: any) => ({ concepto: x.concepto ?? "", valor: x.valor ?? 0, key: k++ }));
+        if (vivo) { setGastosMes(g); setSocios(div.length ? div : [{ concepto: "Mateo", valor: "", key: 1 }, { concepto: "Felipe", valor: "", key: 2 }]); }
+      } catch (e: any) { if (vivo) setError(e.message); }
+      finally { if (vivo) setLoading(false); }
+    })();
+    return () => { vivo = false; };
+  }, [mes]);
+
+  const ingreso = data.totales.ingreso_tienda || 0;
+  const baseNetoCalc = Math.round(ingreso + gastosMes); // gastosMes es ≤0
+  const base = baseManual != null ? baseManual : baseNetoCalc;
+  const sugeridoTotal = Math.round(base * (pct / 100));
+  const totalRepartir = socios.reduce((a, x) => a + (Number(x.valor) || 0), 0);
+
+  const aplicarSugerido = () => {
+    const porSocio = socios.length ? Math.round(sugeridoTotal / socios.length) : 0;
+    setSocios(socios.map((x) => ({ ...x, valor: porSocio })));
+  };
+  const upd = (key: number, campo: "concepto" | "valor", v: string) => setSocios(socios.map((x) => (x.key === key ? { ...x, [campo]: v } : x)));
+  const add = () => setSocios([...socios, { concepto: "", valor: "", key: Date.now() + Math.random() }]);
+  const del = (key: number) => setSocios(socios.filter((x) => x.key !== key));
+
+  const guardar = async () => {
+    setSaving(true); setError(null); setMsg(null);
+    try {
+      const movimientos = socios.map((x, i) => ({ cuenta: "dividendos", concepto: x.concepto, valor: Number(x.valor) || 0, orden: i }));
+      const res = await fetch("/api/db", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resource: "cierre-movimientos", mes, payload: { movimientos, cuentas: ["dividendos"] } }) });
+      const d = await res.json().catch(() => null);
+      if (!res.ok || d?.status === "error") throw new Error(d?.error ?? d?.message ?? `Error ${res.status}`);
+      setMsg("Guardado ✓");
+    } catch (e: any) { setError(e.message); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <div style={{ background: C.panel, border: `1px solid ${C.gold}40`, borderRadius: 12, padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <h3 style={{ ...label, margin: 0 }}>Dividendos / retiro de socios — {mesLabel(mes)}</h3>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {msg && <span style={{ color: C.green, fontSize: 13 }}>{msg}</span>}
+          {error && <span style={{ color: C.red, fontSize: 13 }}>{error}</span>}
+          <button onClick={guardar} disabled={saving} style={{ ...btn, opacity: saving ? 0.6 : 1 }}>{saving ? "Guardando…" : "Guardar dividendos"}</button>
+        </div>
+      </div>
+
+      {loading ? <p style={{ color: C.sub }}>Cargando…</p> : (
+        <>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", fontSize: 13 }}>
+            <span style={{ color: C.sub }}>Ingreso tienda <b style={{ color: C.text }}>{money(ingreso)}</b></span>
+            <span style={{ color: C.sub }}>− Gastos del mes <b style={{ color: C.red }}>{cop0.format(Math.round(-gastosMes))}</b></span>
+            <span style={{ color: C.sub }}>= Base neta</span>
+            <input type="number" value={base} onChange={(e) => setBaseManual(e.target.value === "" ? 0 : Number(e.target.value))} style={{ ...inp, width: 130, color: C.green, fontWeight: 700 }} />
+            {baseManual != null && <button onClick={() => setBaseManual(null)} style={{ ...btnGhost, padding: "4px 10px", fontSize: 12 }}>auto</button>}
+          </div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", fontSize: 13 }}>
+            <span style={{ color: C.sub }}>% a repartir</span>
+            <input type="number" value={pct} onChange={(e) => setPct(Number(e.target.value) || 0)} style={{ ...inp, width: 70 }} />
+            <span style={{ color: C.sub }}>Sugerido <b style={{ color: C.gold }}>{money(sugeridoTotal)}</b> ({money(Math.round(sugeridoTotal / Math.max(socios.length, 1)))} c/u)</span>
+            <button onClick={aplicarSugerido} style={{ ...btnGhost, padding: "5px 12px", fontSize: 12 }}>Aplicar sugerido</button>
+          </div>
+          <p style={{ color: C.sub, fontSize: 12, margin: 0 }}>El sugerido sale del <b>neto</b> (ingreso de la tienda − gastos del mes), no del bruto. Editá cada monto si este mes repartís distinto.</p>
+
+          <table style={{ width: "100%", maxWidth: 440, borderCollapse: "collapse" }}>
+            <tbody>
+              {socios.map((x) => (
+                <tr key={x.key}>
+                  <td style={{ padding: "2px 4px 2px 0" }}><input value={x.concepto} onChange={(e) => upd(x.key, "concepto", e.target.value)} placeholder="socio" style={{ ...inp, width: "100%", padding: "6px 8px" }} /></td>
+                  <td style={{ padding: "2px 2px", width: 130 }}><input type="number" value={x.valor} onChange={(e) => upd(x.key, "valor", e.target.value)} placeholder="0" style={{ ...inp, width: 120, padding: "6px 8px", textAlign: "right", color: C.gold }} /></td>
+                  <td style={{ width: 26 }}><button onClick={() => del(x.key)} aria-label="Eliminar" style={{ background: "transparent", border: "none", color: C.sub, cursor: "pointer", fontSize: 16, lineHeight: 1 }}>×</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
+            <button onClick={add} style={{ ...btnGhost, padding: "5px 12px", fontSize: 12 }}>+ socio</button>
+            <span style={{ ...label, margin: 0 }}>Total a repartir</span>
+            <span style={{ color: C.gold, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{cop0.format(Math.round(totalRepartir))}</span>
+          </div>
+        </>
       )}
     </div>
   );
@@ -478,6 +588,7 @@ export default function CierrePage() {
             )}
 
             <GastosMes mes={mes} data={data} />
+            <DividendosSocios mes={mes} data={data} />
           </>
         )}
       </div>
