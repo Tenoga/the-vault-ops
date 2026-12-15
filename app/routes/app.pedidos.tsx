@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import { Link } from "react-router";
 
 import { findCaja, type Ubicacion } from "../lib/ubicaciones";
@@ -57,6 +57,8 @@ interface OrderInfo {
   tracking_numbers: string[];
   total: number | string | null;
   currency: string | null;
+  // Id del cliente en la BD (para detectar otros pedidos del mismo cliente).
+  customer_id?: number | null;
 }
 
 interface Order {
@@ -78,6 +80,7 @@ interface PendingOrder {
   currency: string;
   customer_name: string | null;
   is_pickup?: boolean | null;
+  customer_id?: number | null;
 }
 
 type ItemAllocation = Record<string, number>;
@@ -122,6 +125,57 @@ function proveedorTheVault(providers: string[]): string | null {
 
 function totalAllocated(alloc: ItemAllocation) {
   return Object.values(alloc).reduce((s, v) => s + v, 0);
+}
+
+// ─── Pedidos del mismo cliente ──────────────────────────────────────────────
+// Si un cliente tiene varios pedidos pendientes se marcan (en la lista y dentro
+// de cada pedido) para que quien alista decida si los empaca juntos con UNA
+// sola hoja de ruta. Se agrupa por el id del cliente en la BD; si no llega
+// (pedido sin registro en la BD), se cae al nombre normalizado.
+function clienteKey(customerId?: number | null, nombre?: string | null): string | null {
+  if (customerId != null) return `id:${customerId}`;
+  const n = (nombre ?? "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .trim().toLowerCase().replace(/\s+/g, " ");
+  return n ? `nombre:${n}` : null;
+}
+
+// Un color por grupo para distinguir qué tarjetas van juntas.
+const GRUPO_COLORES = ["#E879F9", "#34D399", "#60A5FA", "#FBBF24", "#F472B6", "#2DD4BF", "#A78BFA", "#FB923C"];
+
+interface GrupoCliente {
+  color: string;
+  nombre: string;
+  pedidos: PendingOrder[];
+  // Mezcla retiro en tienda y envío: no necesariamente van al mismo lado.
+  mezclaEntrega: boolean;
+}
+
+function agruparMismoCliente(pending: PendingOrder[]): Map<string, GrupoCliente> {
+  const porKey = new Map<string, PendingOrder[]>();
+  for (const p of pending) {
+    const k = clienteKey(p.customer_id, p.customer_name);
+    if (!k) continue;
+    if (!porKey.has(k)) porKey.set(k, []);
+    porKey.get(k)!.push(p);
+  }
+  const grupos = new Map<string, GrupoCliente>();
+  let i = 0;
+  for (const [k, pedidos] of porKey) {
+    if (pedidos.length < 2) continue;
+    grupos.set(k, {
+      color: GRUPO_COLORES[i++ % GRUPO_COLORES.length],
+      nombre: pedidos[0].customer_name ?? "Cliente",
+      pedidos: [...pedidos].sort((a, b) =>
+        a.order_name.localeCompare(b.order_name, "es", { numeric: true })),
+      mezclaEntrega: new Set(pedidos.map((p) => p.is_pickup === true)).size > 1,
+    });
+  }
+  return grupos;
+}
+
+function entregaLabel(isPickup?: boolean | null) {
+  return isPickup === true ? "retiro en tienda" : isPickup === false ? "envío" : "entrega sin definir";
 }
 
 // ─── Idioma (desde el sufijo del SKU) ───────────────────────────────────────────
@@ -1019,6 +1073,54 @@ function OrderInfoBand({ info }: { info: OrderInfo }) {
   );
 }
 
+// ─── Aviso: otros pedidos pendientes del mismo cliente ────────────────────────
+
+function MismoClienteBanner({ otros, isPickup, onOpen }: {
+  otros: PendingOrder[];
+  isPickup?: boolean | null;
+  onOpen: (orderName: string) => void;
+}) {
+  if (otros.length === 0) return null;
+  const distintaEntrega = otros.filter((o) => (o.is_pickup === true) !== (isPickup === true));
+  return (
+    <div style={{
+      display: "flex", flexDirection: "column", gap: 8,
+      padding: "12px 18px", borderRadius: 10,
+      background: "#1d0f24", border: "2px solid #E879F9",
+      color: "#F5D0FE", fontSize: 13, fontFamily: "'Philosopher', serif",
+    }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontWeight: 700 }}>
+          👥 Este cliente tiene {otros.length === 1 ? "otro pedido pendiente" : `otros ${otros.length} pedidos pendientes`}:
+        </span>
+        {otros.map((o) => (
+          <button
+            key={o.order_id}
+            onClick={() => onOpen(o.order_name)}
+            title={`Abrir ${o.order_name} (${o.items_count} íts · ${entregaLabel(o.is_pickup)})`}
+            style={{
+              fontSize: 12, fontWeight: 700, padding: "2px 10px", borderRadius: 20,
+              background: "#E879F922", color: "#F5D0FE", border: "1px solid #E879F9",
+              cursor: "pointer", fontFamily: "'Philosopher', serif",
+            }}
+          >
+            {o.order_name} · {o.items_count} íts
+          </button>
+        ))}
+      </div>
+      <span style={{ fontSize: 12, color: "#E9B8F5", fontWeight: 400 }}>
+        Considera empacarlos juntos y generar una sola hoja de ruta.
+      </span>
+      {distintaEntrega.length > 0 && (
+        <span style={{ fontSize: 12, color: "#FDBA74" }}>
+          ⚠️ {distintaEntrega.map((o) => `${o.order_name} es ${entregaLabel(o.is_pickup)}`).join(", ")}
+          {" "}y este es {entregaLabel(isPickup)}: revisa antes de juntarlos.
+        </span>
+      )}
+    </div>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function PedidosPage() {
@@ -1238,6 +1340,15 @@ export default function PedidosPage() {
   }
 
   const isAlistado = order?.tags?.includes("alistado") ?? false;
+
+  // Pedidos pendientes del mismo cliente (lista general y pedido abierto).
+  const gruposCliente = useMemo(() => agruparMismoCliente(pendingOrders), [pendingOrders]);
+  const keyActual = order ? clienteKey(order.info?.customer_id, order.info?.customer_name) : null;
+  const otrosDelCliente = keyActual
+    ? pendingOrders.filter((p) =>
+        p.order_id !== order!.order_id && clienteKey(p.customer_id, p.customer_name) === keyActual)
+    : [];
+  const abrirPedido = (name: string) => { setOrderNumber(name); fetchOrder(name); };
 
   const stats = order ? {
     total: order.items.length,
@@ -1560,6 +1671,13 @@ export default function PedidosPage() {
               {/* Datos del pedido (cliente, envío) desde la nota */}
               {order.info && <OrderInfoBand info={order.info} />}
 
+              {/* Otros pedidos pendientes del mismo cliente */}
+              <MismoClienteBanner
+                otros={otrosDelCliente}
+                isPickup={order.info?.is_pickup}
+                onOpen={abrirPedido}
+              />
+
               {/* Banner pedido alistado */}
               {isAlistado && (
                 <div style={{
@@ -1801,17 +1919,55 @@ export default function PedidosPage() {
                   No hay pedidos pendientes por preparar 🎉
                 </p>
               ) : (
+                <>
+                {gruposCliente.size > 0 && (
+                  <div style={{
+                    display: "flex", flexDirection: "column", gap: 8,
+                    padding: "12px 16px", borderRadius: 10, marginBottom: 16,
+                    background: "#0E1D2B", border: "1px solid #E879F966",
+                    fontFamily: "'Philosopher', serif",
+                  }}>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: "#F5D0FE" }}>
+                      👥 Clientes con varios pedidos pendientes — revisa si conviene empacarlos juntos con una sola hoja de ruta
+                    </span>
+                    {[...gruposCliente.values()].map((g) => (
+                      <div key={g.pedidos[0].order_id} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12 }}>
+                        <span style={{ width: 10, height: 10, borderRadius: "50%", background: g.color, flexShrink: 0 }} />
+                        <span style={{ color: "#e8d5b7", fontFamily: "'Literata', serif" }}>{g.nombre}</span>
+                        {g.pedidos.map((p) => (
+                          <button
+                            key={p.order_id}
+                            onClick={() => abrirPedido(p.order_name)}
+                            style={{
+                              fontSize: 11, fontWeight: 700, padding: "1px 9px", borderRadius: 20,
+                              background: `${g.color}22`, color: g.color, border: `1px solid ${g.color}`,
+                              cursor: "pointer", fontFamily: "'Philosopher', serif",
+                            }}
+                          >
+                            {p.order_name}
+                          </button>
+                        ))}
+                        {g.mezclaEntrega && (
+                          <span style={{ color: "#FDBA74" }}>⚠️ mezcla retiro en tienda y envío</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div style={{
                   display: "grid",
                   gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
                   gap: 14,
                 }}>
-                  {pendingOrders.map((p) => (
+                  {pendingOrders.map((p) => {
+                    const grupo = gruposCliente.get(clienteKey(p.customer_id, p.customer_name) ?? "");
+                    const bordeBase = grupo ? grupo.color : "#24445D50";
+                    return (
                     <div
                       key={p.order_id}
                       role="button"
                       tabIndex={0}
-                      onClick={() => { setOrderNumber(p.order_name); fetchOrder(p.order_name); }}
+                      onClick={() => abrirPedido(p.order_name)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
@@ -1823,7 +1979,8 @@ export default function PedidosPage() {
                         textAlign: "left", cursor: "pointer",
                         display: "flex", flexDirection: "column", gap: 8,
                         padding: 16, borderRadius: 12,
-                        border: "1px solid #24445D50", background: "#0E1D2B",
+                        border: grupo ? `2px solid ${bordeBase}` : `1px solid ${bordeBase}`,
+                        background: "#0E1D2B",
                         transition: "all 0.18s",
                       }}
                       onMouseEnter={(e) => {
@@ -1831,7 +1988,7 @@ export default function PedidosPage() {
                         e.currentTarget.style.background = "#122438";
                       }}
                       onMouseLeave={(e) => {
-                        e.currentTarget.style.borderColor = "#24445D50";
+                        e.currentTarget.style.borderColor = bordeBase;
                         e.currentTarget.style.background = "#0E1D2B";
                       }}
                     >
@@ -1853,6 +2010,19 @@ export default function PedidosPage() {
                       }}>
                         {p.customer_name ?? "Sin nombre"}
                       </span>
+                      {grupo && (
+                        <span
+                          title="Este cliente tiene otros pedidos pendientes: considera empacarlos juntos"
+                          style={{
+                            fontSize: 11, fontWeight: 700, color: grupo.color,
+                            background: `${grupo.color}1A`, border: `1px solid ${grupo.color}66`,
+                            borderRadius: 6, padding: "3px 8px",
+                            fontFamily: "'Philosopher', serif",
+                          }}
+                        >
+                          👥 Mismo cliente · {grupo.pedidos.filter((o) => o.order_id !== p.order_id).map((o) => o.order_name).join(", ")}
+                        </span>
+                      )}
                       {p.tags.length > 0 && (
                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                           {p.tags.map((t) => (
@@ -1884,8 +2054,10 @@ export default function PedidosPage() {
                       </div>
                       <TirillaLink orderName={p.order_name} isPickup={p.is_pickup} block />
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
+                </>
               )}
             </div>
           </div>
