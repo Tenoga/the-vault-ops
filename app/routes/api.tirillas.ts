@@ -43,13 +43,19 @@ export async function action({ request }: ActionFunctionArgs) {
 
   const body = await request.json();
 
-  const response = await fetch(`${API_BASE}/tirillas/generate`, {
+  // { lote: true, tipo, pedidos: [{ order_name, numero? }] } → un solo PDF con
+  // todas las tirillas de esa categoría (impresión masiva).
+  const esLote = body?.lote === true;
+  const destino = esLote ? "/tirillas/lote" : "/tirillas/generate";
+  const payload = esLote ? { tipo: body.tipo, pedidos: body.pedidos } : body;
+
+  const response = await fetch(`${API_BASE}${destino}`, {
     method: "POST",
     headers: {
       ...BASE_HEADERS,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
   });
 
   if (!response.ok) {
@@ -67,11 +73,15 @@ export async function action({ request }: ActionFunctionArgs) {
       .get("content-disposition")
       ?.match(/filename="?([^"]+)"?/)?.[1] ?? "tirilla.pdf";
 
-  return new Response(pdf, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/pdf",
-      "Content-Disposition": `inline; filename="${filename}"`,
-    },
-  });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/pdf",
+    "Content-Disposition": `inline; filename="${filename}"`,
+  };
+  // Avisos del lote (pedidos sin dirección, tipo distinto, etc.)
+  for (const h of ["x-tirillas-avisos", "x-tirillas-paginas"]) {
+    const v = response.headers.get(h);
+    if (v) headers[h] = v;
+  }
+
+  return new Response(pdf, { status: 200, headers });
 }

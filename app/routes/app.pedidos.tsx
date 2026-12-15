@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router";
 
 import { findCaja, type Ubicacion } from "../lib/ubicaciones";
@@ -1154,6 +1154,248 @@ function MismoClienteBanner({ otros, isPickup, onOpen }: {
   );
 }
 
+// ─── Impresión masiva de tirillas ────────────────────────────────────────────
+// Todas las tirillas pendientes de UNA categoría en un solo PDF (pickup y envío
+// tienen tamaños distintos y hay que ajustar la impresora entre una y otra).
+// Se pueden quitar tirillas, o unir varios pedidos del mismo cliente en una
+// sola tirilla con todos los números ("2038 + 2040").
+
+type TipoTirilla = "envio" | "pickup";
+
+const TIRILLA_INFO: Record<TipoTirilla, { titulo: string; tamano: string }> = {
+  envio: { titulo: "Tirillas de envío", tamano: "10 × 15 cm" },
+  pickup: { titulo: "Tirillas de pickup", tamano: "7 × 5 cm" },
+};
+
+function numeroPedido(name: string) {
+  return Number(name.replace(/\D/g, "")) || 0;
+}
+
+function TirillasLoteModal({ tipo, pedidos, onClose }: {
+  tipo: TipoTirilla;
+  pedidos: PendingOrder[];
+  onClose: () => void;
+}) {
+  const [excluidos, setExcluidos] = useState<Set<string>>(new Set());
+  // pedido que conserva la tirilla → otros pedidos impresos en ella
+  const [unidos, setUnidos] = useState<Record<string, string[]>>({});
+  const [generando, setGenerando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [avisos, setAvisos] = useState<string[]>([]);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const ordenados = useMemo(
+    () => [...pedidos].sort((a, b) => numeroPedido(a.order_name) - numeroPedido(b.order_name)),
+    [pedidos],
+  );
+  const grupos = useMemo(() => agruparMismoCliente(ordenados), [ordenados]);
+  const grupoDe = (p: PendingOrder) => grupos.get(clienteKey(p.customer_id, p.customer_name) ?? "");
+
+  const absorbidoEn: Record<string, string> = {};
+  for (const [kept, otros] of Object.entries(unidos)) for (const o of otros) absorbidoEn[o] = kept;
+
+  const incluidos = ordenados.filter((p) => !excluidos.has(p.order_name) && !absorbidoEn[p.order_name]);
+  const numeroDe = (p: PendingOrder) =>
+    unidos[p.order_name]
+      ? [p.order_name, ...unidos[p.order_name]].map((n) => n.replace("#", "")).join(" + ")
+      : undefined;
+
+  // Cualquier cambio invalida la vista previa.
+  const invalidar = () => { setPdfUrl(null); setAvisos([]); setError(null); };
+
+  const toggle = (name: string) => {
+    invalidar();
+    setExcluidos((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name); else next.add(name);
+      return next;
+    });
+  };
+
+  const unir = (g: GrupoCliente) => {
+    invalidar();
+    const [kept, ...otros] = g.pedidos.filter((p) => !excluidos.has(p.order_name));
+    if (!kept || otros.length === 0) return;
+    setUnidos((u) => ({ ...u, [kept.order_name]: otros.map((o) => o.order_name) }));
+  };
+
+  const separar = (kept: string) => {
+    invalidar();
+    setUnidos((u) => { const n = { ...u }; delete n[kept]; return n; });
+  };
+
+  const generar = async () => {
+    setGenerando(true); setError(null); setAvisos([]);
+    try {
+      const res = await fetch("/api/tirillas", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lote: true, tipo,
+          pedidos: incluidos.map((p) => ({ order_name: p.order_name, numero: numeroDe(p) })),
+        }),
+      });
+      const ct = res.headers.get("content-type") ?? "";
+      if (!res.ok || !ct.includes("application/pdf")) {
+        const data = ct.includes("application/json") ? await res.json().catch(() => null) : null;
+        throw new Error(data?.error ?? "Error generando las tirillas");
+      }
+      try {
+        const raw = res.headers.get("x-tirillas-avisos");
+        setAvisos(raw ? JSON.parse(decodeURIComponent(raw)) : []);
+      } catch { setAvisos([]); }
+      setPdfUrl(URL.createObjectURL(await res.blob()));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setGenerando(false);
+    }
+  };
+
+  const imprimir = () => {
+    iframeRef.current?.contentWindow?.focus();
+    iframeRef.current?.contentWindow?.print();
+  };
+
+  const info = TIRILLA_INFO[tipo];
+  const btn = (bg: string, color: string, disabled = false): React.CSSProperties => ({
+    padding: "8px 16px", borderRadius: 8, border: "1px solid #24445D",
+    background: disabled ? "#122F43" : bg, color: disabled ? "#5C84A0" : color,
+    fontWeight: 700, fontSize: 13, cursor: disabled ? "not-allowed" : "pointer",
+    fontFamily: "'Philosopher', serif", whiteSpace: "nowrap",
+  });
+  const gruposVisibles = [...grupos.values()];
+
+  return (
+    <div
+      role="presentation"
+      // Cerrar solo al hacer clic en el fondo, no dentro del panel
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      style={{
+        position: "fixed", inset: 0, zIndex: 50, background: "#0E151Dcc",
+        display: "flex", alignItems: "center", justifyContent: "center", padding: 24,
+      }}
+    >
+      <div
+        role="dialog"
+        aria-label={info.titulo}
+        style={{
+          width: "100%", maxWidth: 920, maxHeight: "100%", overflowY: "auto",
+          background: "#0E1D2B", border: "1px solid #24445D", borderRadius: 14,
+          padding: 22, display: "flex", flexDirection: "column", gap: 14,
+          fontFamily: "'Literata', serif", color: "#e8d5b7",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <h2 style={{ margin: 0, fontFamily: "'Philosopher', serif", fontSize: 22, color: "#B08343" }}>
+            🖨️ {info.titulo} pendientes
+          </h2>
+          <button onClick={onClose} style={btn("#122F43", "#B08343")}>✕ Cerrar</button>
+        </div>
+        <div style={{
+          padding: "8px 12px", borderRadius: 8, background: "#122F43",
+          border: "1px solid #5C84A066", color: "#9BC1D9", fontSize: 13,
+        }}>
+          📏 Tamaño {tipo === "pickup" ? "pickup" : "envío"}: <b>{info.tamano}</b>. Ajusta la impresora antes de imprimir.
+        </div>
+
+        {gruposVisibles.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {gruposVisibles.map((g) => {
+              const kept = g.pedidos.find((p) => unidos[p.order_name]);
+              return (
+                <div key={g.pedidos[0].order_id} style={{
+                  display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
+                  padding: "8px 12px", borderRadius: 8,
+                  background: `${g.color}14`, border: `1px solid ${g.color}66`, fontSize: 13,
+                }}>
+                  <span style={{ width: 10, height: 10, borderRadius: "50%", background: g.color }} />
+                  <span>👥 <b>{g.nombre}</b> tiene {g.pedidos.length} pedidos: {g.pedidos.map((p) => p.order_name).join(", ")}</span>
+                  <span style={{ flex: 1 }} />
+                  {kept ? (
+                    <button onClick={() => separar(kept.order_name)} style={btn("#122F43", "#e8d5b7")}>↺ Separar</button>
+                  ) : (
+                    <button onClick={() => unir(g)} style={btn(`${g.color}33`, g.color)}>Unir en 1 tirilla</button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          {ordenados.map((p) => {
+            const g = grupoDe(p);
+            const absorbido = absorbidoEn[p.order_name];
+            const incluido = !excluidos.has(p.order_name) && !absorbido;
+            return (
+              <label key={p.order_id} style={{
+                display: "flex", alignItems: "center", gap: 10,
+                padding: "7px 10px", borderRadius: 8, cursor: absorbido ? "default" : "pointer",
+                background: incluido ? "#122438" : "transparent",
+                border: `1px solid ${incluido ? "#24445D" : "#24445D40"}`,
+                opacity: incluido ? 1 : 0.55, fontSize: 13.5,
+              }}>
+                <input
+                  type="checkbox" checked={incluido} disabled={!!absorbido}
+                  onChange={() => toggle(p.order_name)}
+                  style={{ width: 16, height: 16, accentColor: "#B08343" }}
+                />
+                <b style={{ fontFamily: "'Philosopher', serif", color: "#B08343", minWidth: 70 }}>
+                  {numeroDe(p) ? `#${numeroDe(p)}` : p.order_name}
+                </b>
+                {g && <span style={{ width: 9, height: 9, borderRadius: "50%", background: g.color, flexShrink: 0 }} />}
+                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {p.customer_name ?? "Sin nombre"}
+                </span>
+                {absorbido && <span style={{ color: "#9BC1D9", fontSize: 12 }}>va en la tirilla de {absorbido}</span>}
+                <span style={{ color: "#5C84A0", fontSize: 12, fontFamily: "monospace" }}>{p.items_count} íts · {formatDate(p.created_at)}</span>
+              </label>
+            );
+          })}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span style={{ color: "#5C84A0", fontSize: 13 }}>
+            {incluidos.length} tirilla{incluidos.length !== 1 ? "s" : ""} de {ordenados.length} pedido{ordenados.length !== 1 ? "s" : ""}
+          </span>
+          <span style={{ flex: 1 }} />
+          <button onClick={generar} disabled={generando || incluidos.length === 0}
+            style={btn("#B08343", "#0E151D", generando || incluidos.length === 0)}>
+            {generando ? "Generando…" : pdfUrl ? "↻ Regenerar" : "Generar PDF"}
+          </button>
+          {pdfUrl && <button onClick={imprimir} style={btn("#8F672E", "#e8d5b7")}>🖨️ Imprimir todas</button>}
+        </div>
+
+        {error && <p style={{ margin: 0, color: "#fca5a5", fontSize: 13 }}>⚠️ {error}</p>}
+        {avisos.length > 0 && (
+          <div style={{
+            padding: "8px 12px", borderRadius: 8, background: "#1a1206",
+            border: "1px solid #8F672E", color: "#FDBA74", fontSize: 12.5,
+          }}>
+            {avisos.map((a) => <div key={a}>⚠️ {a}</div>)}
+          </div>
+        )}
+        {pdfUrl && (
+          <iframe
+            ref={iframeRef} src={pdfUrl} title="Vista previa de tirillas"
+            style={{ width: "100%", height: 460, border: "1px solid #24445D", borderRadius: 8, background: "#fff" }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function PedidosPage() {
@@ -1172,6 +1414,7 @@ export default function PedidosPage() {
   const [pendingLoading, setPendingLoading] = useState(false);
   const [pendingError, setPendingError] = useState<string | null>(null);
   const [ubicaciones, setUbicaciones] = useState<Ubicacion[]>([]);
+  const [loteTipo, setLoteTipo] = useState<TipoTirilla | null>(null);
 
   const fetchOrder = useCallback(async (numArg?: string) => {
     const num = (numArg ?? orderNumber).replace("#", "").trim();
@@ -1952,6 +2195,26 @@ export default function PedidosPage() {
                   {pendingOrders.length}
                 </span>
                 <div style={{ flex: 1, height: 1, background: "#24445D40" }} />
+                {(["envio", "pickup"] as TipoTirilla[]).map((t) => {
+                  const n = pendingOrders.filter((p) => (t === "pickup") === (p.is_pickup === true)).length;
+                  return (
+                    <button
+                      key={t}
+                      onClick={() => setLoteTipo(t)}
+                      disabled={n === 0}
+                      title={`Imprimir todas las tirillas de ${t === "pickup" ? "pickup" : "envío"} pendientes`}
+                      style={{
+                        fontSize: 12, fontWeight: 700,
+                        color: n === 0 ? "#24445D" : "#9BC1D9", background: "#122F43",
+                        border: "1px solid #5C84A066", borderRadius: 20,
+                        padding: "4px 12px", cursor: n === 0 ? "not-allowed" : "pointer",
+                        fontFamily: "'Philosopher', serif",
+                      }}
+                    >
+                      🖨️ Tirillas {t === "pickup" ? "pickup" : "envío"} ({n})
+                    </button>
+                  );
+                })}
                 <button
                   onClick={() => fetchPending()}
                   disabled={pendingLoading}
@@ -2129,6 +2392,14 @@ export default function PedidosPage() {
         )}
 
       </main>
+
+      {loteTipo && (
+        <TirillasLoteModal
+          tipo={loteTipo}
+          pedidos={pendingOrders.filter((p) => (loteTipo === "pickup") === (p.is_pickup === true))}
+          onClose={() => setLoteTipo(null)}
+        />
+      )}
     </div>
   );
 }
