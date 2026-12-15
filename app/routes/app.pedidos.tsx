@@ -352,10 +352,16 @@ function ProviderSelector({
   item,
   allocation,
   onChange,
+  sinStock = [],
+  onToggleSinStock,
 }: {
   item: OrderItem;
   allocation: ItemAllocation;
   onChange: (alloc: ItemAllocation) => void;
+  // Proveedores marcados como "no la tiene" (figuran con stock pero no la
+  // tienen físicamente). Al alistar se borran del inventario de la carta.
+  sinStock?: string[];
+  onToggleSinStock?: (prov: string) => void;
 }) {
   const { providers, quantity } = item;
 
@@ -417,6 +423,7 @@ function ProviderSelector({
       {providers.map((prov) => {
         const val = allocation[prov] ?? 0;
         const activo = val > 0;
+        const noLaTiene = sinStock.includes(prov);
         const btnStyle = (disabled: boolean): React.CSSProperties => ({
           width: 28, height: 28, borderRadius: 6,
           border: `1px solid ${activo ? "#B08343" : "#24445D"}`,
@@ -431,8 +438,8 @@ function ProviderSelector({
           <div key={prov} style={{
             display: "flex", alignItems: "center", gap: 8,
             padding: "8px 10px", borderRadius: 8,
-            border: `1px solid ${activo ? "#8F672E" : "#24445D30"}`,
-            background: activo ? "#1a120680" : "#0E151D50",
+            border: `1px solid ${noLaTiene ? "#7f1d1d" : activo ? "#8F672E" : "#24445D30"}`,
+            background: noLaTiene ? "#2a0e0e60" : activo ? "#1a120680" : "#0E151D50",
             transition: "all 0.2s",
             boxShadow: activo ? "0 0 10px #8F672E25" : "none",
           }}>
@@ -445,10 +452,31 @@ function ProviderSelector({
             }} />
             <span style={{
               fontSize: 13, fontFamily: "'Literata', serif", flex: 1,
-              color: activo ? "#e8d5b7" : "#5C84A0",
+              color: noLaTiene ? "#fca5a5" : activo ? "#e8d5b7" : "#5C84A0",
               fontWeight: activo ? 600 : 400,
+              textDecoration: noLaTiene ? "line-through" : "none",
             }}>{prov}</span>
-            {stockBadge(prov)}
+            {noLaTiene ? (
+              <span style={{ fontSize: 11, color: "#fca5a5", fontWeight: 700 }}>se quitará del inventario</span>
+            ) : stockBadge(prov)}
+            {onToggleSinStock && (
+              <button
+                onClick={() => onToggleSinStock(prov)}
+                title={noLaTiene
+                  ? "Deshacer: este proveedor sí tiene la carta"
+                  : "Este proveedor figura con stock pero NO tiene la carta: al alistar se borra del inventario de esta carta en Shopify"}
+                style={{
+                  padding: "3px 8px", borderRadius: 6, flexShrink: 0,
+                  border: `1px solid ${noLaTiene ? "#7f1d1d" : "#24445D"}`,
+                  background: noLaTiene ? "#7f1d1d" : "#122F43",
+                  color: noLaTiene ? "#fecaca" : "#5C84A0",
+                  fontSize: 11, fontWeight: 700, cursor: "pointer",
+                  fontFamily: "'Philosopher', serif", whiteSpace: "nowrap",
+                }}
+              >
+                {noLaTiene ? "↺ Sí la tiene" : "🚫 No la tiene"}
+              </button>
+            )}
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <button style={btnStyle(val <= 0)} disabled={val <= 0}
                 onClick={() => {
@@ -465,7 +493,7 @@ function ProviderSelector({
                 color: activo ? "#B08343" : "#24445D",
                 transition: "all 0.2s",
               }}>{val}</span>
-              <button style={btnStyle(val >= quantity)} disabled={val >= quantity}
+              <button style={btnStyle(val >= quantity || noLaTiene)} disabled={val >= quantity || noLaTiene}
                 onClick={() => onChange({ ...allocation, [prov]: val + 1 })}>+</button>
             </div>
           </div>
@@ -535,6 +563,7 @@ function Lightbox({ src, alt, onClose }: { src: string; alt: string; onClose: ()
 
 function OrderItemCard({
   item, allocation, gestionado, noFisico, ubicaciones, onAllocationChange, onToggleGestionado, onToggleNoFisico,
+  sinStock, onToggleSinStock,
 }: {
   item: OrderItem;
   allocation: ItemAllocation;
@@ -544,6 +573,8 @@ function OrderItemCard({
   onAllocationChange: (variantId: string, alloc: ItemAllocation) => void;
   onToggleGestionado: (variantId: string) => void;
   onToggleNoFisico: (variantId: string) => void;
+  sinStock: string[];
+  onToggleSinStock: (variantId: string, prov: string) => void;
 }) {
   const [lightbox, setLightbox] = useState(false);
   const { providers, quantity } = item;
@@ -778,6 +809,8 @@ function OrderItemCard({
             item={item}
             allocation={allocation}
             onChange={(alloc) => onAllocationChange(item.variant_id, alloc)}
+            sinStock={sinStock}
+            onToggleSinStock={(prov) => onToggleSinStock(item.variant_id, prov)}
           />
         </div>
       </div>
@@ -1133,6 +1166,7 @@ export default function PedidosPage() {
   const [allocations, setAllocations] = useState<AllocationMap>({});
   const [gestionados, setGestionados] = useState<Record<string, boolean>>({});
   const [noFisicos, setNoFisicos] = useState<Record<string, boolean>>({});
+  const [sinStock, setSinStock] = useState<Record<string, string[]>>({});
   const [dryRun, setDryRun] = useState(false);
   const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
   const [pendingLoading, setPendingLoading] = useState(false);
@@ -1148,6 +1182,7 @@ export default function PedidosPage() {
     setAllocations({});
     setGestionados({});
     setNoFisicos({});
+    setSinStock({});
     setSuccessMsg(null);
     try {
       const res = await fetch(`/api/pedidos?order=${num}`);
@@ -1230,6 +1265,26 @@ export default function PedidosPage() {
     }, []
   );
 
+  // "No la tiene": el proveedor figura con stock pero no tiene la carta.
+  // Al marcarlo se le quitan las unidades asignadas en este pedido.
+  const handleToggleSinStock = useCallback((variantId: string, prov: string) => {
+    setSinStock((prev) => {
+      const actual = prev[variantId] ?? [];
+      const marcar = !actual.includes(prov);
+      if (marcar) {
+        setAllocations((a) => {
+          const item = { ...(a[variantId] ?? {}) };
+          delete item[prov];
+          return { ...a, [variantId]: item };
+        });
+      }
+      return {
+        ...prev,
+        [variantId]: marcar ? [...actual, prov] : actual.filter((p) => p !== prov),
+      };
+    });
+  }, []);
+
   const handleToggleGestionado = useCallback((variantId: string) => {
     setGestionados((prev) => {
       const turningOn = !prev[variantId];
@@ -1293,6 +1348,9 @@ export default function PedidosPage() {
       })),
       gestionados: Object.entries(gestionados).filter(([, v]) => v).map(([variant_id]) => variant_id),
       no_fisicos: Object.entries(noFisicos).filter(([, v]) => v).map(([variant_id]) => variant_id),
+      sin_stock: Object.entries(sinStock)
+        .filter(([, provs]) => provs.length > 0)
+        .map(([variant_id, providers]) => ({ variant_id, providers })),
       items: order!.items,
     };
     try {
@@ -1325,9 +1383,13 @@ export default function PedidosPage() {
           : ful?.status === "already_fulfilled" ? " · ya estaba preparado en Shopify"
           : ful?.status === "error" ? " · ⚠️ no se pudo marcar preparado (revisar Shopify)"
           : "";
+        const limpiados: { title: string; provider: string }[] = inv?.sin_stock_limpiado ?? [];
+        const limpMsg = limpiados.length
+          ? ` · ${limpiados.length} proveedor(es) sin la carta retirado(s) del inventario`
+          : "";
         setSuccessMsg(dryRun
           ? "✓ Dry run exitoso — sin cambios reales guardados"
-          : `✓ Pedido procesado y registrado en Excel${detalle}${fulMsg}`);
+          : `✓ Pedido procesado${data.excel?.status === "success" ? " y registrado en Excel" : ""}${detalle}${limpMsg}${fulMsg}`);
       }
       // Tras un procesamiento real el pedido queda preparado: refrescamos
       // la lista para que ya no aparezca entre los pendientes.
@@ -1687,7 +1749,8 @@ export default function PedidosPage() {
                   color: "#FED7AA", fontSize: 13, fontWeight: 600,
                   fontFamily: "'Philosopher', serif",
                 }}>
-                  🔒 Este pedido ya fue <strong style={{ color: "#F97316", marginLeft: 4, marginRight: 4 }}>ALISTADO</strong> — no se permiten modificaciones ni en Shopify ni en el Excel.
+                  🔒 Este pedido ya fue <strong style={{ color: "#F97316", marginLeft: 4, marginRight: 4 }}>ALISTADO</strong> — no se puede volver a procesar. Para corregir precios o cartas vendidas usa{" "}
+                  <Link to="/app/consultas" style={{ color: "#F97316", marginLeft: 4 }}>Consultas → Editar líneas</Link>.
                 </div>
               )}
 
@@ -1774,6 +1837,8 @@ export default function PedidosPage() {
                                   onAllocationChange={handleAllocationChange}
                                   onToggleGestionado={handleToggleGestionado}
                                   onToggleNoFisico={handleToggleNoFisico}
+                                  sinStock={sinStock[item.variant_id] ?? []}
+                                  onToggleSinStock={handleToggleSinStock}
                                 />
                               ))}
                             </div>
@@ -1822,7 +1887,7 @@ export default function PedidosPage() {
                         {dryRun ? "Modo simulación" : "Modo real"}
                       </p>
                       <p style={{ fontSize: 11, color: "#5C84A0", margin: 0 }}>
-                        {dryRun ? "No se guardarán cambios" : "Se guardarán en metadatos y Excel"}
+                        {dryRun ? "No se guardarán cambios" : "Se guardarán en Shopify y en la base de datos"}
                       </p>
                     </div>
                   </div>

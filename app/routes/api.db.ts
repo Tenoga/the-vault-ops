@@ -12,7 +12,9 @@ import type { LoaderFunctionArgs, ActionFunctionArgs } from "@remix-run/node";
 //   resource=notificaciones&tipo=&pedido=&limit=&offset=
 //   resource=cierre&mes=2026-10
 //   resource=cierre-config
+//   resource=proveedores
 //   (POST) { resource: "cierre-config", payload: {...} }
+//   (POST) { resource: "pedido-asignaciones", n: 1842, payload: { lineas, motivo } }
 
 const API_BASE = process.env.THEVAULT_API_URL!;
 const API_KEY = process.env.THEVAULT_API_KEY!;
@@ -47,6 +49,8 @@ function backendPath(url: URL): string | null {
       return "/db/cierre/config";
     case "cierre-movimientos":
       return `/db/cierre/movimientos${qs(["mes"])}`;
+    case "proveedores":
+      return "/db/proveedores";
     default:
       return null;
   }
@@ -84,9 +88,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
 }
 
-// Escrituras permitidas (solo del cierre, no tocan datos de pedidos):
+// Escrituras permitidas:
 //   { resource: "cierre-config", payload }            -> PUT /db/cierre/config
 //   { resource: "cierre-movimientos", mes, payload }  -> PUT /db/cierre/movimientos?mes=
+//   { resource: "pedido-asignaciones", n, payload }   -> PUT /db/pedidos/{n}/asignaciones
+//     (corrige las líneas vendidas de un pedido en la BD local; no toca Shopify)
 export async function action({ request }: ActionFunctionArgs) {
   if (request.method !== "POST") {
     return json({ error: "Método no permitido" }, { status: 405 });
@@ -98,6 +104,9 @@ export async function action({ request }: ActionFunctionArgs) {
       backendUrl = `${API_BASE}/db/cierre/config`;
     } else if (body?.resource === "cierre-movimientos" && body?.mes) {
       backendUrl = `${API_BASE}/db/cierre/movimientos?mes=${encodeURIComponent(body.mes)}`;
+    } else if (body?.resource === "pedido-asignaciones" && body?.n) {
+      const n = String(body.n).replace("#", "").trim();
+      backendUrl = `${API_BASE}/db/pedidos/${encodeURIComponent(n)}/asignaciones`;
     }
     if (!backendUrl) {
       return json({ error: "Recurso no permitido" }, { status: 400 });

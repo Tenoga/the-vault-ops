@@ -27,11 +27,17 @@ interface Noti {
   entregada: string | null; leida: string | null; fallida: string | null;
   error: string | null;
 }
+interface Asignacion {
+  id: number; proveedor: string | null; titulo: string | null; sku: string | null;
+  acabado: string | null; cantidad: number | null; precio_unitario: number | null;
+  total: number | null; no_fisico: boolean | null;
+}
 interface Detalle {
   order: Record<string, any>;
   cliente: { nombre: string | null; telefono: string | null; email: string | null; direccion: any };
   items: { titulo: string | null; sku: string | null; cantidad: number | null; precio: number | null; vendor: string | null }[];
-  asignaciones: { proveedor: string | null; titulo: string | null; sku: string | null; acabado: string | null; cantidad: number | null; total: number | null; no_fisico: boolean | null }[];
+  asignaciones: Asignacion[];
+  ediciones?: { fecha: string | null; motivo: string | null; total_antes: number | null; total_despues: number | null }[];
   notificaciones: Noti[];
   fulfillments: { tracking_number: string | null; tracking_company: string | null; estimated_delivery: string | null; creado: string | null }[];
   reembolsos: { total: number | null; currency: string | null; note: string | null; creado: string | null }[];
@@ -102,12 +108,224 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// EDITOR: líneas vendidas del pedido (reemplaza las correcciones del Excel)
+// ═══════════════════════════════════════════════════════════════════════════════
+// Corrige precio, cantidad, proveedor o carta, y quita/añade líneas. Guarda en
+// la BD local (base del Cierre de mes); NO toca inventario ni Shopify.
+
+interface LineaEdit {
+  key: string; id: number | null; proveedor: string; titulo: string; sku: string;
+  acabado: string; cantidad: string; precio_unitario: string; no_fisico: boolean;
+}
+
+const inputSt: React.CSSProperties = {
+  width: "100%", boxSizing: "border-box", padding: "5px 7px",
+  background: C.bg, border: `1px solid ${C.line}`, borderRadius: 6,
+  color: C.text, fontSize: 13, fontFamily: "'Literata', serif", outline: "none",
+};
+
+function numero(v: string): number {
+  const n = Number(String(v).replace(/[^\d.-]/g, ""));
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function AsignacionesEditor({ n, asignaciones, ediciones, puedeEditar, onSaved }: {
+  n: number;
+  asignaciones: Asignacion[];
+  ediciones: NonNullable<Detalle["ediciones"]>;
+  puedeEditar: boolean;
+  onSaved: (msg: string) => void;
+}) {
+  const [editando, setEditando] = useState(false);
+  const [lineas, setLineas] = useState<LineaEdit[]>([]);
+  const [motivo, setMotivo] = useState("");
+  const [proveedores, setProveedores] = useState<string[]>([]);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const totalActual = asignaciones.reduce((s, a) => s + (a.total ?? 0), 0);
+
+  const empezar = async () => {
+    setLineas(asignaciones.map((a) => ({
+      key: `id-${a.id}`, id: a.id,
+      proveedor: a.proveedor ?? "", titulo: a.titulo ?? "", sku: a.sku ?? "",
+      acabado: a.acabado ?? "", cantidad: String(a.cantidad ?? 1),
+      precio_unitario: String(a.precio_unitario ?? (a.total != null && a.cantidad ? a.total / a.cantidad : 0)),
+      no_fisico: !!a.no_fisico,
+    })));
+    setMotivo(""); setError(null); setEditando(true);
+    if (proveedores.length === 0) {
+      try {
+        const res = await fetch("/api/db?resource=proveedores");
+        const data = await res.json();
+        if (Array.isArray(data?.proveedores)) setProveedores(data.proveedores);
+      } catch { /* el autocompletado es opcional */ }
+    }
+  };
+
+  const cambiar = (key: string, campo: keyof LineaEdit, valor: string | boolean) =>
+    setLineas((ls) => ls.map((l) => (l.key === key ? { ...l, [campo]: valor } : l)));
+
+  const quitar = (key: string) => setLineas((ls) => ls.filter((l) => l.key !== key));
+
+  const anadir = () => setLineas((ls) => [...ls, {
+    key: `nueva-${Date.now()}-${ls.length}`, id: null, proveedor: "The Vault", titulo: "",
+    sku: "", acabado: "", cantidad: "1", precio_unitario: "", no_fisico: false,
+  }]);
+
+  const totalNuevo = lineas.reduce((s, l) => {
+    const t = numero(l.cantidad) * numero(l.precio_unitario);
+    return s + (Number.isFinite(t) ? t : 0);
+  }, 0);
+
+  const guardar = async () => {
+    setError(null);
+    for (const [i, l] of lineas.entries()) {
+      if (!l.titulo.trim()) return setError(`Línea ${i + 1}: falta el nombre de la carta`);
+      if (!(numero(l.cantidad) >= 1) || !Number.isInteger(numero(l.cantidad))) return setError(`"${l.titulo}": la cantidad debe ser un entero de 1 o más`);
+      if (!(numero(l.precio_unitario) >= 0)) return setError(`"${l.titulo}": precio inválido`);
+    }
+    if (lineas.length === 0 && !window.confirm("Vas a dejar el pedido SIN cartas vendidas. ¿Seguro?")) return;
+    setGuardando(true);
+    try {
+      const res = await fetch("/api/db", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resource: "pedido-asignaciones", n,
+          payload: {
+            motivo: motivo.trim() || null,
+            lineas: lineas.map((l) => ({
+              id: l.id, proveedor: l.proveedor, titulo: l.titulo, sku: l.sku || null,
+              acabado: l.acabado || null, cantidad: numero(l.cantidad),
+              precio_unitario: numero(l.precio_unitario), no_fisico: l.no_fisico,
+            })),
+          },
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error ?? `Error ${res.status}`);
+      if (data?.status !== "success") {
+        throw new Error(Array.isArray(data?.errors) ? data.errors.join(" · ") : (data?.message ?? "No se pudo guardar"));
+      }
+      setEditando(false);
+      onSaved(`✓ Cambios guardados · total ${formatCOP(data.total_antes)} → ${formatCOP(data.total_despues)}`);
+    } catch (e: any) {
+      setError(e.message ?? "Error al guardar");
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const btn = (bg: string, color: string): React.CSSProperties => ({
+    padding: "6px 14px", borderRadius: 8, border: `1px solid ${C.line}`,
+    background: bg, color, fontWeight: 700, fontSize: 12.5, cursor: "pointer",
+    fontFamily: "'Philosopher', serif",
+  });
+
+  return (
+    <div style={{ gridColumn: editando ? "span 2" : undefined }}>
+      <Card title={`Proveedores asignados (${asignaciones.length})`}>
+        {!editando ? (
+          <>
+            {asignaciones.length === 0 ? <p style={{ color: C.sub, margin: 0 }}>Aún no alistado.</p> : (
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead><tr><th style={th}>Proveedor</th><th style={th}>Carta</th><th style={th}>Cant</th><th style={th}>Total</th></tr></thead>
+                <tbody>
+                  {asignaciones.map((a) => (
+                    <tr key={a.id}>
+                      <td style={td}><b style={{ color: C.goldDim }}>{a.proveedor ?? "—"}</b></td>
+                      <td style={td}>{a.titulo ?? "—"}{a.acabado === "Foil" ? " ✨" : ""}{a.no_fisico ? " 👻" : ""}</td>
+                      <td style={td}>{a.cantidad ?? "—"}</td>
+                      <td style={{ ...td, color: C.gold }}>{formatCOP(a.total)}</td>
+                    </tr>
+                  ))}
+                  <tr>
+                    <td style={td} colSpan={3}><b style={{ color: C.sub }}>Total cartas</b></td>
+                    <td style={{ ...td, color: C.gold, fontWeight: 700 }}>{formatCOP(totalActual)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
+              {puedeEditar && (
+                <button onClick={empezar} style={btn(C.panel2, C.gold)}>✏️ Editar líneas</button>
+              )}
+              {ediciones.length > 0 && (
+                <span style={{ fontSize: 12, color: C.sub }}>
+                  Editado {ediciones.length} vez{ediciones.length !== 1 ? "es" : ""} · última {fecha(ediciones[0].fecha)}
+                  {ediciones[0].motivo ? ` (${ediciones[0].motivo})` : ""}
+                </span>
+              )}
+            </div>
+          </>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <p style={{ margin: 0, fontSize: 12, color: C.sub }}>
+              Corrige lo vendido en este pedido. Los cambios se reflejan en el Cierre de mes;
+              no modifican el inventario ni el pedido en Shopify.
+            </p>
+            <datalist id={`prov-${n}`}>{proveedores.map((p) => <option key={p} value={p} />)}</datalist>
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead><tr>
+                <th style={th}>Proveedor</th><th style={th}>Carta</th><th style={{ ...th, width: 95 }}>Acabado</th>
+                <th style={{ ...th, width: 64 }}>Cant</th><th style={{ ...th, width: 110 }}>Precio unit.</th>
+                <th style={{ ...th, width: 100 }}>Total</th><th style={{ ...th, width: 34 }} />
+              </tr></thead>
+              <tbody>
+                {lineas.map((l) => {
+                  const t = numero(l.cantidad) * numero(l.precio_unitario);
+                  return (
+                    <tr key={l.key}>
+                      <td style={td}><input style={inputSt} list={`prov-${n}`} value={l.proveedor} onChange={(e) => cambiar(l.key, "proveedor", e.target.value)} /></td>
+                      <td style={td}><input style={inputSt} value={l.titulo} placeholder="Nombre de la carta" onChange={(e) => cambiar(l.key, "titulo", e.target.value)} /></td>
+                      <td style={td}>
+                        <select style={inputSt} value={l.acabado} onChange={(e) => cambiar(l.key, "acabado", e.target.value)}>
+                          <option value="">—</option><option value="No Foil">No Foil</option><option value="Foil">Foil</option>
+                          {l.acabado && !["No Foil", "Foil"].includes(l.acabado) && <option value={l.acabado}>{l.acabado}</option>}
+                        </select>
+                      </td>
+                      <td style={td}><input style={inputSt} inputMode="numeric" value={l.cantidad} onChange={(e) => cambiar(l.key, "cantidad", e.target.value)} /></td>
+                      <td style={td}><input style={inputSt} inputMode="numeric" value={l.precio_unitario} onChange={(e) => cambiar(l.key, "precio_unitario", e.target.value)} /></td>
+                      <td style={{ ...td, color: C.gold }}>{Number.isFinite(t) ? formatCOP(t) : "—"}</td>
+                      <td style={td}>
+                        <button onClick={() => quitar(l.key)} title="Quitar esta línea" style={{ ...btn("#2a0e0e", "#fca5a5"), padding: "4px 9px" }}>✕</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <button onClick={anadir} style={btn(C.panel2, C.text)}>＋ Añadir carta</button>
+              <span style={{ fontSize: 13, color: C.sub }}>
+                Total: {formatCOP(totalActual)} → <b style={{ color: C.gold }}>{formatCOP(totalNuevo)}</b>
+              </span>
+            </div>
+            <input style={inputSt} value={motivo} placeholder="Motivo del cambio (opcional): p. ej. cliente cambió una carta" onChange={(e) => setMotivo(e.target.value)} />
+            {error && <p style={{ color: "#fca5a5", margin: 0, fontSize: 13 }}>⚠️ {error}</p>}
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+              <button onClick={() => setEditando(false)} disabled={guardando} style={btn(C.panel2, C.sub)}>Cancelar</button>
+              <button onClick={guardar} disabled={guardando} style={btn(C.goldDim, "#0E151D")}>
+                {guardando ? "Guardando…" : "✓ Guardar cambios"}
+              </button>
+            </div>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // VISTA: DETALLE "todo sobre un pedido"
 // ═══════════════════════════════════════════════════════════════════════════════
 function DetallePedido({ n, onClose }: { n: number; onClose: () => void }) {
   const [d, setD] = useState<Detalle | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [rev, setRev] = useState(0);
+  const [aviso, setAviso] = useState<string | null>(null);
 
   useEffect(() => {
     let vivo = true;
@@ -123,7 +341,7 @@ function DetallePedido({ n, onClose }: { n: number; onClose: () => void }) {
       finally { if (vivo) setLoading(false); }
     })();
     return () => { vivo = false; };
-  }, [n]);
+  }, [n, rev]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -138,6 +356,12 @@ function DetallePedido({ n, onClose }: { n: number; onClose: () => void }) {
       </div>
 
       {loading && <p style={{ color: C.sub }}>Cargando…</p>}
+      {aviso && (
+        <div style={{
+          padding: "10px 16px", borderRadius: 8, background: "#1a1206",
+          border: `1px solid ${C.goldDim}`, color: C.gold, fontSize: 13, fontWeight: 600,
+        }}>{aviso}</div>
+      )}
       {error && <p style={{ color: "#fca5a5" }}>{error}</p>}
 
       {d && (
@@ -208,24 +432,16 @@ function DetallePedido({ n, onClose }: { n: number; onClose: () => void }) {
             </table>
           </Card>
 
-          {/* Asignaciones por proveedor */}
-          <Card title={`Proveedores asignados (${d.asignaciones.length})`}>
-            {d.asignaciones.length === 0 ? <p style={{ color: C.sub, margin: 0 }}>Aún no alistado.</p> : (
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                <thead><tr><th style={th}>Proveedor</th><th style={th}>Carta</th><th style={th}>Cant</th><th style={th}>Total</th></tr></thead>
-                <tbody>
-                  {d.asignaciones.map((a, i) => (
-                    <tr key={i}>
-                      <td style={td}><b style={{ color: C.goldDim }}>{a.proveedor ?? "—"}</b></td>
-                      <td style={td}>{a.titulo ?? "—"}{a.no_fisico ? " 👻" : ""}</td>
-                      <td style={td}>{a.cantidad ?? "—"}</td>
-                      <td style={{ ...td, color: C.gold }}>{formatCOP(a.total)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </Card>
+          {/* Asignaciones por proveedor (editables: reemplaza el Excel) */}
+          <AsignacionesEditor
+            n={n}
+            asignaciones={d.asignaciones}
+            ediciones={d.ediciones ?? []}
+            // Solo pedidos ya alistados: antes de alistar, el alistador
+            // registra las líneas y se duplicarían.
+            puedeEditar={!!d.order.alistado || d.asignaciones.length > 0}
+            onSaved={(msg) => { setAviso(msg); setRev((r) => r + 1); }}
+          />
 
           {/* Timeline */}
           <div style={{ gridColumn: "span 2" }}>

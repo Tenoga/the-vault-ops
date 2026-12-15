@@ -14,6 +14,8 @@ interface RequestBody {
   allocations: { variant_id: string; providers: Record<string, number> }[];
   gestionados: string[];
   no_fisicos: string[];
+  // Proveedores que figuran con stock pero NO tienen la carta
+  sin_stock?: { variant_id: string; providers: string[] }[];
   items: { variant_id: string; [key: string]: unknown }[];
 }
 
@@ -101,6 +103,7 @@ export async function action({ request }: ActionFunctionArgs) {
       allocations,
       dry_run: body.dry_run,
       no_fisicos: body.no_fisicos ?? [],
+      sin_stock: (body.sin_stock ?? []).filter((s) => !noFisicoSet.has(s.variant_id)),
     }),
   });
 
