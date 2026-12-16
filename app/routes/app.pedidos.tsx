@@ -744,12 +744,14 @@ function OrderItemCard({
         </div>
 
         <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap", alignItems: "center" }}>
+          {/* Proxies y productos manuales no traen SKU */}
           <span style={{
             fontFamily: "monospace", fontSize: 13, background: "#122F43",
             color: "#5C84A0", padding: "2px 10px", borderRadius: 4,
             border: "1px solid #24445D50",
+            fontStyle: item.sku?.trim() ? "normal" : "italic",
           }}>
-            {item.sku}
+            {item.sku?.trim() || "SIN SKU"}
           </span>
           {item.finishing === "Foil" ? (
             <span style={{
