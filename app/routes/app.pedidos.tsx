@@ -17,6 +17,8 @@ interface OrderItem {
   variant_id: string;
   product_id: string;
   title: string;
+  // Título de la variante ("X 9 / No-Foil"); en proxies indica el paquete.
+  variant_title?: string | null;
   image_url: string;
   finishing: string;
   product_type?: string | null;
@@ -121,6 +123,15 @@ function proveedorTheVault(providers: string[]): string | null {
       (p) => p.trim().toLowerCase().replace(/\s+/g, "") === "thevault",
     ) ?? null
   );
+}
+
+// Proxies: el producto "Proxies" se vende por paquetes y la variante dice el
+// tamaño ("X 9 / No-Foil", "X 24"...). Devuelve cuántos proxies trae cada
+// paquete, o null si el ítem no es un paquete de proxies.
+function proxiesPorPaquete(item: { title: string; variant_title?: string | null }): number | null {
+  if (!/prox/i.test(item.title)) return null;
+  const m = (item.variant_title ?? "").match(/x\s*(\d+)/i);
+  return m ? Number(m[1]) : null;
 }
 
 function totalAllocated(alloc: ItemAllocation) {
@@ -584,6 +595,7 @@ function OrderItemCard({
   // para que quien alista lo note de inmediato. Si además tenemos el nombre
   // impreso en ese idioma, se muestra entre paréntesis junto al título.
   const esNoIngles = !!idioma && idioma.code !== "EN";
+  const porPaquete = proxiesPorPaquete(item);
   const nombreLocal = esNoIngles ? item.printed_name?.trim() || null : null;
 
   // Caja física: depende del proveedor que se vaya a alistar. Se usan los
@@ -790,11 +802,32 @@ function OrderItemCard({
               🌐 {idioma!.label.toUpperCase()}
             </span>
           )}
+          {porPaquete != null && (
+            <span
+              title={item.variant_title ?? undefined}
+              style={{
+                fontSize: 15, fontWeight: 900, padding: "4px 16px", borderRadius: 20,
+                background: "linear-gradient(90deg, #F59E0B, #FBBF24, #F59E0B)",
+                color: "#1c1004",
+                border: "2px solid #FBBF24",
+                fontFamily: "'Philosopher', serif",
+                boxShadow: "0 0 16px #FBBF24, 0 0 30px #FBBF2470",
+                letterSpacing: 1.5,
+              }}
+            >
+              🃏 {item.quantity > 1
+                ? `${item.quantity} PAQUETES × ${porPaquete} = ${item.quantity * porPaquete} PROXIES`
+                : `PAQUETE DE ${porPaquete} PROXIES`}
+            </span>
+          )}
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 16px", marginTop: 10 }}>
           <span style={{ fontSize: 14, color: "#5C84A0" }}>
             Cantidad: <strong style={{ color: "#e8d5b7" }}>{item.quantity}</strong>
+            {porPaquete != null && (
+              <span> paquete{item.quantity !== 1 ? "s" : ""} · <strong style={{ color: "#FBBF24" }}>{item.quantity * porPaquete} proxies</strong></span>
+            )}
           </span>
           <span style={{ fontSize: 14, color: "#5C84A0" }}>
             Precio: <strong style={{ color: "#B08343" }}>{formatCOP(item.price)}</strong>
