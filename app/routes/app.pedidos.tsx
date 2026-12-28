@@ -1683,6 +1683,7 @@ export default function PedidosPage() {
 
   // Pedidos pendientes del mismo cliente (lista general y pedido abierto).
   const gruposCliente = useMemo(() => agruparMismoCliente(pendingOrders), [pendingOrders]);
+  const totalItemsPendientes = pendingOrders.reduce((s, p) => s + (Number(p.items_count) || 0), 0);
   const keyActual = order ? clienteKey(order.info?.customer_id, order.info?.customer_name) : null;
   const otrosDelCliente = keyActual
     ? pendingOrders.filter((p) =>
@@ -2227,7 +2228,19 @@ export default function PedidosPage() {
                   border: "1px solid #24445D", borderRadius: 20,
                   padding: "1px 8px", fontFamily: "monospace",
                 }}>
-                  {pendingOrders.length}
+                  {pendingOrders.length} pedido{pendingOrders.length !== 1 ? "s" : ""}
+                </span>
+                {/* Total de unidades a alistar entre todos los pendientes
+                    (items_count = unidades del pedido; un paquete de proxies cuenta 1). */}
+                <span
+                  title="Unidades totales a alistar en todos los pedidos pendientes"
+                  style={{
+                    fontSize: 12, fontWeight: 700, color: "#0E151D", background: "#B08343",
+                    border: "1px solid #8F672E", borderRadius: 20,
+                    padding: "1px 10px", fontFamily: "'Philosopher', serif",
+                  }}
+                >
+                  🃏 {totalItemsPendientes} ítem{totalItemsPendientes !== 1 ? "s" : ""} por alistar
                 </span>
                 <div style={{ flex: 1, height: 1, background: "#24445D40" }} />
                 {(["envio", "pickup"] as TipoTirilla[]).map((t) => {
