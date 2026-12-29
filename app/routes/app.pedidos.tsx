@@ -1696,10 +1696,19 @@ export default function PedidosPage() {
     // (3 tierras ×10 → 3 referencias, 30 cartas).
     referencias: order.items.length,
     cartas: order.items.reduce((s, i) => s + i.quantity, 0),
+    // Unidades ya resueltas (gestionadas o "no físico"), para la barra de
+    // progreso. Un pedido ya alistado está completo aunque no traiga marcas.
+    cartasListas: order.items.reduce(
+      (s, i) => s + (isAlistado || gestionados[i.variant_id] || noFisicos[i.variant_id] ? i.quantity : 0), 0),
     gestionados: order.items.filter(i => gestionados[i.variant_id] || noFisicos[i.variant_id]).length,
     sinProveedor: order.items.filter((i) => isSinProveedor(i.providers)).length,
     totalCOP: order.items.reduce((s, i) => s + i.price * i.quantity, 0),
   } : null;
+
+  // Redondeo hacia abajo: 100% solo cuando de verdad no falta nada.
+  const progreso = stats && stats.cartas > 0
+    ? Math.floor((stats.cartasListas / stats.cartas) * 100)
+    : 0;
 
   // Volver a pendientes (reutilizado arriba y abajo).
   const handleBack = () => {
@@ -1759,7 +1768,7 @@ export default function PedidosPage() {
         width: 272, flexShrink: 0,
         display: "flex", flexDirection: "column",
         borderRight: "1px solid #24445D50",
-        background: "#0E1D2B", height: "100%",
+        background: "#0E1D2B", height: "100%", overflowY: "auto",
       }}>
 
         {/* Logo */}
@@ -1910,6 +1919,38 @@ export default function PedidosPage() {
                   <span style={{ fontSize: 13, fontWeight: 700, color: "#B08343", fontFamily: "'Philosopher', serif" }}>
                     {formatCOP(stats.totalCOP)}
                   </span>
+                </div>
+
+                {/* Progreso del alistamiento, por cartas */}
+                <div style={{ marginTop: 6 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                    <span style={{ fontSize: 12, color: "#5C84A0" }}>
+                      {progreso === 100 ? "✓ Todo listo" : `${stats.cartasListas} de ${stats.cartas} cartas`}
+                    </span>
+                    <span style={{
+                      fontSize: 14, fontWeight: 700, fontFamily: "'Philosopher', serif",
+                      color: progreso === 100 ? "#39FF14" : "#B08343",
+                    }}>
+                      {progreso}%
+                    </span>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label="Progreso del alistamiento"
+                    aria-valuenow={progreso}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    style={{
+                      height: 10, borderRadius: 99, overflow: "hidden",
+                      background: "#0E151D", border: "1px solid #24445D",
+                    }}
+                  >
+                    <div style={{
+                      width: `${progreso}%`, height: "100%", borderRadius: 99,
+                      background: progreso === 100 ? "#39FF14" : "#B08343",
+                      transition: "width 0.3s ease, background 0.3s ease",
+                    }} />
+                  </div>
                 </div>
               </div>
             </div>
