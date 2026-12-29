@@ -1692,7 +1692,10 @@ export default function PedidosPage() {
   const abrirPedido = (name: string) => { setOrderNumber(name); fetchOrder(name); };
 
   const stats = order ? {
-    total: order.items.length,
+    // Referencias = líneas distintas del pedido; cartas = suma de unidades
+    // (3 tierras ×10 → 3 referencias, 30 cartas).
+    referencias: order.items.length,
+    cartas: order.items.reduce((s, i) => s + i.quantity, 0),
     gestionados: order.items.filter(i => gestionados[i.variant_id] || noFisicos[i.variant_id]).length,
     sinProveedor: order.items.filter((i) => isSinProveedor(i.providers)).length,
     totalCOP: order.items.reduce((s, i) => s + i.price * i.quantity, 0),
@@ -1891,7 +1894,8 @@ export default function PedidosPage() {
               </p>
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {[
-                  { label: "Total ítems", value: stats.total, color: "#e8d5b7" },
+                  { label: "Referencias únicas", value: stats.referencias, color: "#e8d5b7" },
+                  { label: "Total cartas", value: stats.cartas, color: "#e8d5b7" },
                   { label: "Gestionados", value: stats.gestionados, color: "#B08343" },
                   { label: "Sin proveedor", value: stats.sinProveedor, color: "#B08343" },
                 ].map((s) => (
